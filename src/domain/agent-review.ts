@@ -40,7 +40,8 @@ export type ReviewSession = {
   repoId: string;
   repoPath: string;
   agentDigest: string;
-  reviewerDigest: string;
+  /** Digests of the reviewer links issued for this review, oldest first. */
+  reviewerDigests: string[];
   closed: boolean;
   comments: Comment[];
   versions: Record<string, number>;
@@ -48,6 +49,23 @@ export type ReviewSession = {
   revisions: Revision[];
   batches: Batch[];
   replies: AgentReply[];
+};
+
+/** Reviewer links kept per review; issuing another drops the oldest. */
+export const MAX_REVIEWER_LINKS = 10;
+
+export type AgentReviewSummary = {
+  reviewId: string;
+  repoId: string;
+  repoPath: string;
+  branch: string;
+  createdAt: string;
+  updatedAt: string;
+  closed: boolean;
+  activeBatchId: string | null;
+  batchDelivered: boolean;
+  rounds: number;
+  openComments: number;
 };
 
 export class AgentReviewError extends Error {
@@ -58,6 +76,32 @@ export class AgentReviewError extends Error {
 
 export function activeBatch(review: ReviewSession): Batch | undefined {
   return review.batches.at(-1)?.submission ? undefined : review.batches.at(-1);
+}
+
+export function hasCredential(review: ReviewSession, role: 'agent' | 'reviewer', digest: string): boolean {
+  return role === 'agent' ? review.agentDigest === digest : review.reviewerDigests.includes(digest);
+}
+
+export function addReviewerDigest(review: ReviewSession, digest: string) {
+  review.reviewerDigests = [...review.reviewerDigests, digest].slice(-MAX_REVIEWER_LINKS);
+}
+
+export function summarizeReview(review: ReviewSession): AgentReviewSummary {
+  const batch = activeBatch(review);
+  const times = [...review.revisions.map(revision => revision.capturedAt), ...review.comments.map(comment => comment.createdAt)].sort();
+  return {
+    reviewId: review.id,
+    repoId: review.repoId,
+    repoPath: review.repoPath,
+    branch: review.revisions.at(-1)!.branch,
+    createdAt: review.revisions[0].capturedAt,
+    updatedAt: times.at(-1)!,
+    closed: review.closed,
+    activeBatchId: batch?.id ?? null,
+    batchDelivered: batch?.delivered ?? false,
+    rounds: review.batches.length,
+    openComments: review.comments.filter(comment => comment.status === 'open').length,
+  };
 }
 
 export function publicReview(review: ReviewSession): AgentReview {
