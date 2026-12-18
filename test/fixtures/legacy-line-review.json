@@ -1,0 +1,20 @@
+{
+  "comments": [
+    {
+      "id": "legacy-line",
+      "scope": "line",
+      "anchor": {
+        "path": "a.txt",
+        "side": "new",
+        "startLine": 1,
+        "endLine": 1,
+        "code": ["two"]
+      },
+      "text": "Original comment",
+      "status": "sent",
+      "outdated": false,
+      "createdAt": "2026-01-04T12:00:00.000Z"
+    }
+  ],
+  "viewed": {}
+}

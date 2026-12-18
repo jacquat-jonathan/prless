@@ -1,0 +1,89 @@
+{
+  "comments": [
+    "src/domain/comment.ts",
+    "src/domain/anchor.ts",
+    "src/domain/prompt.ts",
+    "src/application/draft.ts",
+    "src/adapters/in/preact/comment-visibility.ts",
+    "src/application/placement.ts",
+    "src/adapters/in/preact/components/CommentBox.tsx",
+    "src/adapters/in/preact/components/CommentThread.tsx",
+    "src/adapters/in/preact/components/LineAction.tsx",
+    "src/adapters/in/preact/components/Markdown.tsx"
+  ],
+  "diff": [
+    "src/adapters/out/git/git.ts",
+    "src/adapters/out/git/parse.ts",
+    "src/adapters/in/preact/highlight.ts",
+    "src/adapters/in/preact/pairLines.ts",
+    "src/adapters/in/preact/components/DiffView.tsx",
+    "src/adapters/in/preact/components/FileFrame.tsx",
+    "src/adapters/in/preact/components/FileList.tsx",
+    "src/adapters/in/preact/fileTree.ts",
+    "src/adapters/in/preact/components/LazyBody.tsx",
+    "src/adapters/in/preact/components/SplitFile.tsx",
+    "src/adapters/in/preact/components/UnifiedFile.tsx",
+    "src/adapters/in/preact/wordDiff.ts",
+    "src/adapters/in/preact/hiddenLines.ts",
+    "src/adapters/in/preact/components/HiddenLines.tsx"
+  ],
+  "application": ["src/application/review.ts", "src/application/review-errors.ts"],
+  "persistence": [
+    "src/domain/viewed.ts",
+    "src/adapters/out/filesystem/registry.ts",
+    "src/adapters/out/filesystem/review-json.ts",
+    "src/adapters/out/filesystem/store.ts"
+  ],
+  "server": [
+    "src/bootstrap/server.ts",
+    "src/adapters/in/http/server.ts",
+    "src/adapters/out/os/folder-picker.ts",
+    "src/adapters/in/cli/review-cli.ts",
+    "src/adapters/out/local/review-runtime.ts",
+    "src/bootstrap/cli.ts",
+    "src/adapters/in/http/subscriptions.ts",
+    "src/adapters/out/filesystem/watch.ts"
+  ],
+  "session": [
+    "src/adapters/in/preact/App.tsx",
+    "src/adapters/out/http/api.ts",
+    "src/bootstrap/browser.ts",
+    "src/bootstrap/browser-entry.tsx",
+    "src/adapters/in/preact/review-context.ts",
+    "src/application/session.ts",
+    "src/adapters/in/preact/view-model.ts",
+    "src/adapters/in/preact/components/Toolbar.tsx",
+    "src/adapters/in/preact/components/Dropdown.tsx",
+    "src/adapters/in/preact/components/StackBar.tsx",
+    "src/adapters/in/preact/components/Icon.tsx"
+  ],
+  "agentReview": [
+    "src/application/agent-review.ts",
+    "src/domain/agent-review.ts",
+    "src/adapters/in/cli/agent-cli.ts",
+    "src/adapters/in/mcp/agent-mcp.ts",
+    "src/adapters/out/http/agent-cli-client.ts",
+    "src/bootstrap/agent-daemon.ts",
+    "src/adapters/out/filesystem/agent-json.ts",
+    "src/adapters/in/http/agent-routes.ts",
+    "src/adapters/out/filesystem/agent-store.ts",
+    "src/contracts/http/agent-contract.ts",
+    "src/contracts/http/agent-value.ts",
+    "src/adapters/out/http/agent-client.ts"
+  ],
+  "settings": [
+    "src/adapters/in/preact/settings.ts",
+    "src/adapters/in/preact/components/Modal.tsx",
+    "src/adapters/in/preact/components/SettingsDialog.tsx",
+    "src/adapters/in/preact/components/PromptDialog.tsx",
+    "src/adapters/in/preact/components/SendBatchDialog.tsx"
+  ],
+  "keyboard": [
+    "src/adapters/in/preact/commands.ts",
+    "src/adapters/in/preact/navigation.ts",
+    "src/adapters/in/preact/components/ShortcutsDialog.tsx",
+    "src/adapters/in/preact/components/CommandPalette.tsx"
+  ],
+  "httpContract": ["src/contracts/review-value.ts", "src/contracts/http/review-response.ts"],
+  "sharedTypes": ["src/domain/types.ts", "src/contracts/http/review-contract.ts", "src/application/review-client.ts", "src/application/review-model.ts", "src/application/review-launch.ts"]
+}

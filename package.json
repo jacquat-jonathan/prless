@@ -1,0 +1,62 @@
+{
+  "name": "prless",
+  "version": "0.1.0",
+  "description": "PR-style local review page for Git changes, without a PR — built for human and AI agent feedback loops.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jacquat-jonathan/prless.git"
+  },
+  "homepage": "https://github.com/jacquat-jonathan/prless#readme",
+  "bugs": "https://github.com/jacquat-jonathan/prless/issues",
+  "keywords": ["git", "diff", "code-review", "pr", "mcp", "ai", "agent"],
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "bin": {
+    "prless": "bin/prless"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "dev": "tsx src/bootstrap/cli.ts",
+    "build": "vite build && vite build --config vite.cli.config.ts",
+    "prepublishOnly": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings src test vite.config.ts vitest.config.ts e2e playwright.config.ts",
+    "lint:fixtures": "node scripts/check-lint-fixtures.mjs",
+    "test:coverage": "vitest run --coverage && node scripts/check-coverage.mjs",
+    "validate": "npm run typecheck && npm run lint && npm run lint:fixtures && npm run build && npm run test:coverage && npm run test:mutations && npm run test:e2e",
+    "test:e2e": "playwright test",
+    "test:mutations": "stryker run"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@preact/preset-vite": "^2.10.6",
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
+    "@testing-library/preact": "^3.2.6",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
+    "jsdom": "^31.0.1",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "chokidar": "^6.0.0",
+    "commander": "15.1.0",
+    "highlight.js": "^11.12.0",
+    "preact": "^11.2.0"
+  },
+  "packageManager": "npm@10.9.8"
+}

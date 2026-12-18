@@ -1,0 +1,10 @@
+node_modules
+dist
+.superpowers
+coverage/
+test-results/
+playwright-report/
+vitest-report/
+
+.stryker-tmp/
+reports/

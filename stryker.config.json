@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "vitest",
+  "coverageAnalysis": "perTest",
+  "concurrency": 2,
+  "mutate": [
+    "src/domain/agent-review.ts",
+    "src/application/agent-review.ts"
+  ],
+  "testFiles": [
+    "test/agentReview*.test.ts",
+    "test/agentHttp.test.ts",
+    "test/agentAdapter.test.ts"
+  ],
+  "ignorePatterns": [
+    "/.artefact",
+    "/coverage",
+    "/dist",
+    "/playwright-report",
+    "/test-results",
+    "/vitest-report",
+    "/tsconfig.json"
+  ],
+  "reporters": [
+    "progress-append-only",
+    "clear-text",
+    "json",
+    "html"
+  ],
+  "jsonReporter": {
+    "fileName": "reports/mutation.json"
+  },
+  "htmlReporter": {
+    "fileName": "reports/mutation.html"
+  },
+  "thresholds": {
+    "high": 95,
+    "low": 90,
+    "break": 90
+  }
+}

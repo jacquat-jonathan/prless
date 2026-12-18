@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs prless from anywhere, including via npx or a global npm install.
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+exec node "$DIR/dist/cli/cli.mjs" "$@"

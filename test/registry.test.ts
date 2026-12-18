@@ -1,0 +1,46 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRegistry } from '../src/adapters/out/filesystem/registry';
+
+describe('repository registry', () => {
+  it('persists the same repository identity across registration and restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'reviewer-registry-'));
+    const validation = vi.fn(async (_path: string) => undefined);
+    const registry = createRegistry(dir, validation);
+    expect(registry.list()).toEqual([]);
+    const path = join(dir, 'repo');
+    const id = await registry.register(path);
+    expect(await registry.register(path)).toBe(id);
+    expect(validation).toHaveBeenCalledWith(path);
+    expect(createRegistry(dir, validation).get(id)).toEqual({ id, path, name: 'repo' });
+    expect(createRegistry(dir, validation).list()).toHaveLength(1);
+  });
+
+  it.each([
+    '{',
+    'null',
+    '[null]',
+    '[{"id":"","path":"x","name":"x"}]',
+    '[{"id":"x","path":"","name":"x"}]',
+    '[{"id":"x","path":"x","name":""}]',
+    '[{"id":"x","path":"a","name":"a"},{"id":"x","path":"b","name":"b"}]',
+  ])('refuses and preserves an invalid existing registry (%s)', async (original) => {
+    const dir = await mkdtemp(join(tmpdir(), 'reviewer-registry-'));
+    const file = join(dir, 'registry.json');
+    await writeFile(file, original);
+    expect(() => createRegistry(dir, vi.fn())).toThrow();
+    expect(await readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('does not publish an entry if its file cannot be saved', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'reviewer-registry-'));
+    const registry = createRegistry(dir, vi.fn(async () => undefined));
+    await mkdir(join(dir, 'registry.json'));
+    await expect(registry.register(join(dir, 'repo'))).rejects.toThrow();
+    expect(registry.list()).toEqual([]);
+    expect(await readdir(dir)).toEqual(['registry.json']);
+    expect(() => createRegistry(dir, vi.fn())).toThrow();
+  });
+});

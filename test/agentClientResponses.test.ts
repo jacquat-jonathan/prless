@@ -1,0 +1,63 @@
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { createAgentClient } from '../src/adapters/out/http/agent-cli-client';
+import { lineComment } from './fixtures/review-http';
+
+it('refuses wrong-review response identities before writing bindings or feedback', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-response-'));
+  const id = randomUUID();
+  const batch = randomUUID();
+  const token = 'a'.repeat(43);
+  let result: unknown;
+  let error = false;
+  const server = createServer((request, response) => {
+    if (request.url === '/api/agent/health') {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ protocol: 1, pid: process.pid }));
+    } else if (error) {
+      response.writeHead(502);
+      response.end('gateway unavailable');
+    } else {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(result));
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
+    const client = createAgentClient(directory);
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}` };
+    await expect(client.join('/repo')).rejects.toThrow('invalid review URL');
+    expect(await readdir(directory)).toEqual(['server.json']);
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}` };
+    await expect(client.join('/repo')).resolves.toEqual(result);
+
+    result = { kind: 'batch', reviewId: id, batch: { id: '../unrelated', revisionId: randomUUID(), comments: [] } };
+    await expect(client.wait(id, new AbortController().signal)).rejects.toThrow('invalid agent response');
+    result = {
+      kind: 'batch', reviewId: id,
+      batch: { id: batch, revisionId: randomUUID(), comments: [{ ...lineComment, anchor: undefined }] },
+    };
+    await expect(client.wait(id, new AbortController().signal)).rejects.toThrow('invalid agent response');
+    result = { kind: 'batch', reviewId: randomUUID(), batch: { id: batch, revisionId: randomUUID(), comments: [] } };
+    await expect(client.wait(id, new AbortController().signal)).rejects.toThrow('different review');
+    expect(await readdir(directory)).not.toContain('agent-feedback');
+
+    result = { kind: 'submitted', reviewId: id, batchId: randomUUID(), revisionId: randomUUID() };
+    await expect(client.submit(id, batch, [])).rejects.toThrow('different review or batch');
+    error = true;
+    await expect(client.submit(id, batch, [])).rejects.toThrow('HTTP 502');
+  } finally {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,233 @@
+import {
+  activeBatch, AgentReviewError, changeThread, publicReview, publishBatch, publishSubmission, requireOpen, sortedReplies,
+  type AgentFeedback, type AgentReplyInput, type ReviewSession, type Revision,
+} from '../domain/agent-review';
+import { currentViewed } from '../domain/viewed';
+import { createComment, threadBefore, type CommentCommand, type CommentInput } from '../domain/comment';
+import type { Comment, FileDiff } from '../domain/types';
+import type { Query } from './review-model';
+
+export type AgentWait =
+  | { kind: 'batch'; reviewId: string; batch: AgentFeedback }
+  | { kind: 'closed'; reviewId: string }
+  | { kind: 'pending' };
+export type AgentSubmission = { kind: 'submitted'; reviewId: string; batchId: string; revisionId: string };
+
+export type AgentReviewStorage = {
+  load(id: string): Promise<ReviewSession | undefined>;
+  save(review: ReviewSession): Promise<void>;
+};
+type Capture = { patch: string; branch: string; files: FileDiff[] };
+type CredentialDigest = 'reviewerDigest' | 'agentDigest';
+type Dependencies = {
+  storage: AgentReviewStorage;
+  capture: (path: string, query?: Query) => Promise<Capture>;
+  reanchor: (comment: Comment, files: FileDiff[]) => Comment;
+  newId: () => string;
+  now: () => string;
+  issueToken: () => string;
+  digest: (token: string) => string;
+  waitMs?: number;
+  // Owned by the service's composition root. Each review entry is removed when its last transaction settles.
+  pendingTransactions: Map<string, Promise<unknown>>;
+};
+
+export function createAgentReviews(dependencies: Dependencies) {
+  const { storage, capture, reanchor, newId, now, issueToken, digest } = dependencies;
+  const queued = dependencies.pendingTransactions;
+  const waiting = new Map<string, () => void>();
+  const lastSeen = new Map<string, number>();
+
+  async function load(id: string, credential: CredentialDigest, token: string): Promise<ReviewSession> {
+    const review = await storage.load(id);
+    if (!review) throw new AgentReviewError('missing', 'Unknown review');
+    const expected = review[credential];
+    if (!token || digest(token) !== expected) throw new AgentReviewError('forbidden', 'Invalid review credentials');
+    return review;
+  }
+
+  function serialize<T>(id: string, action: () => Promise<T>): Promise<T> {
+    const result = (queued.get(id) ?? Promise.resolve()).catch(() => undefined).then(action);
+    queued.set(id, result);
+    return result.finally(() => {
+      if (queued.get(id) === result) queued.delete(id);
+    });
+  }
+
+  function revision(snapshot: Capture): Revision {
+    return { id: newId(), branch: snapshot.branch, patch: snapshot.patch, capturedAt: now() };
+  }
+
+  function edit<T>(id: string, token: string, mutate: (review: ReviewSession) => T): Promise<T> {
+    return serialize(id, async () => {
+      const review = await load(id, 'reviewerDigest', token);
+      requireOpen(review);
+      const value = mutate(review);
+      await storage.save(review);
+      return value;
+    });
+  }
+
+  async function delivery(id: string, token: string): Promise<AgentWait> {
+    return serialize(id, async () => {
+      const review = await load(id, 'agentDigest', token);
+      if (review.closed) return { kind: 'closed', reviewId: id };
+      const batch = activeBatch(review);
+      if (!batch) return { kind: 'pending' };
+      if (!batch.delivered) {
+        batch.delivered = true;
+        await storage.save(review);
+      }
+      return {
+        kind: 'batch', reviewId: id,
+        batch: {
+          id: batch.id, revisionId: batch.revisionId,
+          // A reply alone does not say what it answers: the agent gets the thread before it.
+          comments: batch.comments.map(comment => {
+            const thread = threadBefore(comment, review.comments, review.replies);
+            return thread.length ? { ...comment, thread } : comment;
+          }),
+        },
+      };
+    });
+  }
+
+  return {
+    async join(repoId: string, repoPath: string) {
+      const agentToken = issueToken();
+      const reviewerToken = issueToken();
+      const initial = revision(await capture(repoPath));
+      const review: ReviewSession = {
+        id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigest: digest(reviewerToken),
+        closed: false, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
+      };
+      await storage.save(review);
+      return { reviewId: review.id, agentToken, reviewerToken };
+    },
+    async inspect(id: string, token: string) {
+      const review = await load(id, 'reviewerDigest', token);
+      const agentConnected = waiting.has(id) || Date.now() - (lastSeen.get(id) ?? 0) < 3_000;
+      return { ...publicReview(review), agentConnected };
+    },
+    async checkRepo(id: string, token: string, repoId: string) {
+      if ((await load(id, 'reviewerDigest', token)).repoId !== repoId) {
+        throw new AgentReviewError('missing', 'Review does not belong to this repository');
+      }
+    },
+    snapshot(id: string, token: string, query?: Query) {
+      return serialize(id, async () => {
+        const review = await load(id, 'reviewerDigest', token);
+        const { files, branch } = await capture(review.repoPath, query);
+        const viewed = currentViewed(review.viewed, files);
+        if (viewed !== review.viewed) {
+          review.viewed = viewed;
+          await storage.save(review);
+        }
+        return { files, viewed, branch, comments: review.comments.map(comment => reanchor(comment, files)) };
+      });
+    },
+    addComment(id: string, token: string, input: CommentInput) {
+      return edit(id, token, review => {
+        const comment = createComment(input, { id: newId(), createdAt: now() });
+        review.comments.push(comment);
+        review.versions[comment.id] = 1;
+        return comment;
+      });
+    },
+    changeComments(id: string, token: string, ids: string[], command: CommentCommand) {
+      return edit(id, token, review => ids.map(commentId => changeThread(review, commentId, command)));
+    },
+    setViewed(id: string, token: string, path: string, hash: string | null) {
+      return edit(id, token, review => {
+        if (hash === null) delete review.viewed[path];
+        else review.viewed = { ...review.viewed, [path]: hash };
+      });
+    },
+    send(id: string, token: string, commentIds: string[]) {
+      return serialize(id, async () => {
+        const review = await load(id, 'reviewerDigest', token);
+        requireOpen(review);
+        const ids = Array.from(new Set(commentIds)).sort();
+        const existing = activeBatch(review);
+        if (existing) {
+          if (JSON.stringify(existing.comments.map(comment => comment.id).sort()) === JSON.stringify(ids)) {
+            return { batchId: existing.id, revisionId: existing.revisionId };
+          }
+          throw new AgentReviewError('conflict', 'The agent must submit the current batch before another can be sent');
+        }
+        const selected = review.comments.filter(comment => ids.includes(comment.id) && comment.status === 'open');
+        if (!ids.length || selected.length !== ids.length) {
+          throw new AgentReviewError('invalid', 'A batch must contain open comments from this review');
+        }
+        const snapshot = await capture(review.repoPath);
+        const captured = revision(snapshot);
+        const batch = {
+          id: newId(), revisionId: captured.id, versions: {}, delivered: false,
+          comments: selected.map(comment => reanchor(comment, snapshot.files)),
+        };
+        publishBatch(review, batch, captured);
+        await storage.save(review);
+        waiting.get(id)?.();
+        return { batchId: batch.id, revisionId: captured.id };
+      });
+    },
+    async wait(id: string, token: string, signal: AbortSignal): Promise<AgentWait> {
+      await load(id, 'agentDigest', token);
+      if (signal.aborted) return { kind: 'pending' };
+      if (waiting.has(id)) throw new AgentReviewError('conflict', 'Another agent is already waiting for this review');
+      lastSeen.set(id, Date.now());
+      let wake!: () => void;
+      const ready = new Promise<void>(resolve => { wake = resolve; });
+      waiting.set(id, wake);
+      signal.addEventListener('abort', wake, { once: true });
+      const timeout = setTimeout(wake, dependencies.waitMs ?? 20_000);
+      try {
+        const first = await delivery(id, token);
+        if (first.kind !== 'pending') return first;
+        await ready;
+        return signal.aborted ? { kind: 'pending' } : await delivery(id, token);
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', wake);
+        waiting.delete(id);
+        if (!signal.aborted) lastSeen.set(id, Date.now());
+      }
+    },
+    submit(id: string, token: string, batchId: string, input: AgentReplyInput[]): Promise<AgentSubmission> {
+      return serialize(id, async () => {
+        const review = await load(id, 'agentDigest', token);
+        const batch = review.batches.find(candidate => candidate.id === batchId);
+        if (!batch) throw new AgentReviewError('missing', 'Unknown batch');
+        const replies = sortedReplies(input);
+        if (batch.submission) {
+          if (JSON.stringify(batch.submission.replies) !== JSON.stringify(replies)) {
+            throw new AgentReviewError('conflict', 'This batch already has a different submission');
+          }
+          return { kind: 'submitted', reviewId: id, batchId, revisionId: batch.submission.revisionId };
+        }
+        requireOpen(review);
+        const threadIds = new Set(replies.map(reply => reply.commentId));
+        if (threadIds.size !== replies.length || replies.some(reply =>
+          !reply.text.trim() || !batch.comments.some(comment => comment.id === reply.commentId),
+        )) {
+          throw new AgentReviewError('invalid', 'Replies must be nonempty and refer to distinct threads in the batch');
+        }
+        const captured = revision(await capture(review.repoPath));
+        publishSubmission(review, batch, captured, replies, newId);
+        await storage.save(review);
+        return { kind: 'submitted', reviewId: id, batchId, revisionId: captured.id };
+      });
+    },
+    close(id: string, token: string) {
+      return serialize(id, async () => {
+        const review = await load(id, 'reviewerDigest', token);
+        if (!review.closed) {
+          review.closed = true;
+          await storage.save(review);
+        }
+        waiting.get(id)?.();
+        return { closed: true as const };
+      });
+    },
+  };
+}

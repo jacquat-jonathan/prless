@@ -1,0 +1,86 @@
+# prless
+
+A PR-style local review page for Git changes, **without a PR**. Review uncommitted work, branch diffs, or stacked PRs in your browser, comment on lines, and either copy comments as a prompt or run a live feedback loop with an AI coding agent over CLI or MCP.
+
+`prless` never writes into the repository you review. Comments and viewed state are stored in your local application data directory (`~/Library/Application Support/reviewer` on macOS).
+
+## Install & Run
+
+```sh
+npx prless                      # review the current Git repository
+npx prless ./path/to/repo       # review another repository
+npx prless . --no-open          # print the URL without opening a browser
+```
+
+Or install globally:
+
+```sh
+npm install -g prless
+prless .
+prless --help
+```
+
+The first run starts a local server on `127.0.0.1:51000` (or the next free port). Running `prless` for another repository while the server is running adds it to the same instance.
+
+## Agent Reviews (Live Feedback Loop)
+
+`prless` supports interactive review sessions where an AI agent joins your checkout, waits for batched comments, replies inline on each thread, and publishes updated diffs.
+
+### MCP Server (Claude Code, OpenCode, etc.)
+
+Start the built-in MCP server with `prless mcp`:
+
+**Claude Code:**
+```sh
+claude mcp add --scope user prless -- npx -y prless mcp
+```
+
+**OpenCode (`~/.config/opencode/opencode.json`):**
+```json
+{
+  "mcp": {
+    "prless": {
+      "type": "local",
+      "command": ["npx", "-y", "prless", "mcp"]
+    }
+  }
+}
+```
+
+Exposed MCP tools: `start_review`, `wait_for_feedback`, and `submit_replies`.
+
+### CLI Protocol
+
+```sh
+prless --agent join .           # prints the reviewer URL on stderr and reviewId JSON on stdout
+prless --agent wait REVIEW_ID   # waits for a batch of comments or review closure
+prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json
+```
+
+Run `prless --agent --help` for full subcommand options.
+
+## Keyboard Shortcuts
+
+Press `?` in the app to view all shortcuts, or `⌘K` / `Ctrl+K` for the command palette:
+
+- `j` / `k` — Next / previous file
+- `n` / `p` — Next / previous comment
+- `v` — Mark current file as viewed
+- `c` — Write a general comment
+- `a` — Reply to a comment
+- `s` — Send open comments to agent
+- `l` — Switch between Unified (inline word-diff) and Split layout
+- `[` — Toggle file sidebar
+
+## Development & Validation
+
+```sh
+npm ci
+npm run build
+npm test
+npm run validate   # typecheck, lint, lint fixtures, build, coverage (>=90%), mutation tests (>=90%), Playwright E2E
+```
+
+## License
+
+[MIT](./LICENSE)
