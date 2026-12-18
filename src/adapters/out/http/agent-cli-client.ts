@@ -19,7 +19,7 @@ async function findServer(dataDir: string): Promise<string | undefined> {
     const response = await fetch(`${origin}/api/agent/health`, { signal: AbortSignal.timeout(750) });
     if (!response.ok) return;
     const health = await response.json() as { protocol?: number; pid?: number };
-    if (health.protocol === 1 && health.pid === info.pid) return origin;
+    if (health.protocol === 2 && health.pid === info.pid) return origin;
   } catch {
     // A stale record or an unready server can be replaced.
   }
@@ -149,7 +149,7 @@ export function createAgentClient(configuredDataDir: string) {
         }
         if (result.kind === 'pending') continue;
         if (result.reviewId !== reviewId) throw new Error('Reviewer server returned a different review');
-        if (result.kind === 'closed') return result;
+        if (result.kind === 'closed' || result.kind === 'superseded') return result;
         const feedbackDir = join(dataDir, 'agent-feedback', reviewId);
         await mkdir(feedbackDir, { recursive: true, mode: 0o700 });
         const feedbackPath = join(feedbackDir, `${result.batch.id}.json`);

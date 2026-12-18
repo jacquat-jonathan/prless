@@ -7,7 +7,8 @@ import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 export type McpAgentWaitResult =
   | { kind: 'batch'; reviewId: string; batchId: string; revisionId: string; feedbackPath: string }
-  | { kind: 'closed'; reviewId: string };
+  | { kind: 'closed'; reviewId: string }
+  | { kind: 'superseded'; reviewId: string };
 
 export type McpAgentClient = {
   join(path: string): Promise<{ reviewId: string; url: string }>;

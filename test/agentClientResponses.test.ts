@@ -15,10 +15,12 @@ it('refuses wrong-review response identities before writing bindings or feedback
   const token = 'a'.repeat(43);
   let result: unknown;
   let error = false;
+  let calls = 0;
   const server = createServer((request, response) => {
+    if (request.url !== '/api/agent/health') calls++;
     if (request.url === '/api/agent/health') {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify({ protocol: 1, pid: process.pid }));
+      response.end(JSON.stringify({ protocol: 2, pid: process.pid }));
     } else if (error) {
       response.writeHead(502);
       response.end('gateway unavailable');
@@ -33,11 +35,24 @@ it('refuses wrong-review response identities before writing bindings or feedback
   try {
     await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
     const client = createAgentClient(directory);
-    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}` };
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}`, repoId: 'repo', repoPath: '/repo' };
     await expect(client.join('/repo')).rejects.toThrow('invalid review URL');
     expect(await readdir(directory)).toEqual(['server.json']);
-    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}` };
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo' };
     await expect(client.join('/repo')).resolves.toEqual(result);
+    for (const missing of ['repoId', 'repoPath']) {
+      result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', [missing]: '' };
+      await expect(client.join('/repo')).rejects.toThrow('invalid agent response');
+    }
+
+    result = { kind: 'superseded', reviewId: id };
+    calls = 0;
+    await expect(client.wait(id, new AbortController().signal)).resolves.toEqual({ kind: 'superseded', reviewId: id });
+    expect(calls).toBe(1);
+    result = { kind: 'superseded', reviewId: randomUUID() };
+    await expect(client.wait(id, new AbortController().signal)).rejects.toThrow('different review');
+    result = { kind: 'superseded' };
+    await expect(client.wait(id, new AbortController().signal)).rejects.toThrow('invalid agent response');
 
     result = { kind: 'batch', reviewId: id, batch: { id: '../unrelated', revisionId: randomUUID(), comments: [] } };
     await expect(client.wait(id, new AbortController().signal)).rejects.toThrow('invalid agent response');

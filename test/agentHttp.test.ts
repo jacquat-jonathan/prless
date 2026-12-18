@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -121,5 +121,81 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
   } finally {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('joins at the canonical checkout root and lets the agent read status and mint reviewer links', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-links-'));
+  const repo = await makeTmpRepo({ 'a.txt': 'before\n', 'sub/b.txt': 'nested\n' });
+  const plain = await mkdtemp(join(tmpdir(), 'reviewer-not-git-'));
+  const link = join(dataDir, 'linked-checkout');
+  await symlink(repo.dir, link);
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  try {
+    const prefix = `http://127.0.0.1:${port}`;
+    async function request(path: string, status: number, token: string | null, method = 'GET', body?: unknown) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token !== null) headers.authorization = `Bearer ${token}`;
+      const response = await fetch(prefix + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      const value = await response.json();
+      expect(response.status, JSON.stringify(value)).toBe(status);
+      return value;
+    }
+    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: 2, pid: process.pid });
+    const root = await realpath(repo.dir);
+    const fromSub = await request('/api/agent/reviews', 201, null, 'POST', { path: join(repo.dir, 'sub') });
+    const fromLink = await request('/api/agent/reviews', 201, null, 'POST', { path: link });
+    for (const joined of [fromSub, fromLink]) {
+      expect(joined).toEqual({
+        reviewId: expect.any(String), url: expect.any(String), agentToken: expect.any(String),
+        repoId: expect.any(String), repoPath: root,
+      });
+      expect(new URL(joined.url).searchParams.get('repo')).toBe(joined.repoId);
+    }
+    expect(fromLink.repoId).toBe(fromSub.repoId);
+    expect(fromLink.reviewId).not.toBe(fromSub.reviewId);
+    expect(await request('/api/agent/reviews', 400, null, 'POST', { path: plain })).toMatchObject({ code: 'git_error' });
+
+    const { reviewId, agentToken, url } = fromSub;
+    const reviewer = new URLSearchParams(new URL(url).hash.slice(1)).get('reviewer')!;
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    const unknown = '/api/agent/reviews/00000000-0000-4000-8000-000000000000';
+    expect(await request(`${protocol}/status`, 200, agentToken)).toEqual({
+      reviewId, repoId: fromSub.repoId, repoPath: root, branch: 'main',
+      createdAt: expect.any(String), updatedAt: expect.any(String), closed: false,
+      activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+    });
+    await request(protocol, 200, reviewer);
+    expect(await request(`${protocol}/status`, 200, agentToken)).toMatchObject({ reviewerConnected: true });
+    await request(`${protocol}/status`, 403, reviewer);
+    await request(`${protocol}/status`, 403, null);
+    await request(`${unknown}/status`, 404, agentToken);
+    await request(`${protocol}/status`, 404, agentToken, 'POST', {});
+
+    const minted = await request(`${protocol}/reviewer-link`, 200, agentToken, 'POST', {});
+    expect(minted).toEqual({ reviewId, url: expect.any(String) });
+    const mintedUrl = new URL(minted.url);
+    expect(mintedUrl.origin).toBe(prefix);
+    expect(mintedUrl.pathname).toBe('/');
+    expect(Object.fromEntries(mintedUrl.searchParams)).toEqual({ repo: fromSub.repoId, review: reviewId });
+    const mintedToken = new URLSearchParams(mintedUrl.hash.slice(1)).get('reviewer')!;
+    expect(mintedToken).toMatch(/^[\w-]{43}$/);
+    expect(mintedToken).not.toBe(reviewer);
+    await request(protocol, 200, mintedToken);
+    await request(protocol, 200, reviewer);
+    await request(protocol, 403, agentToken);
+    await request(`${protocol}/reviewer-link`, 403, reviewer, 'POST', {});
+    await request(`${protocol}/reviewer-link`, 403, null, 'POST', {});
+    await request(`${unknown}/reviewer-link`, 404, agentToken, 'POST', {});
+    await request(`${protocol}/reviewer-link`, 404, agentToken);
+    for (const action of ['send', 'wait', 'submit', 'close']) await request(`${protocol}/${action}`, 404, agentToken);
+    const stored = await readFile(join(dataDir, 'agent-reviews', `${reviewId}.json`), 'utf8');
+    expect(stored).not.toContain(mintedToken);
+    expect(stored).not.toContain(reviewer);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(plain, { recursive: true, force: true });
   }
 }, 20_000);

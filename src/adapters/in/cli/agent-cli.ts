@@ -6,7 +6,8 @@ import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 type AgentWaitResult =
   | { kind: 'batch'; reviewId: string; batchId: string; revisionId: string; feedbackPath: string }
-  | { kind: 'closed'; reviewId: string };
+  | { kind: 'closed'; reviewId: string }
+  | { kind: 'superseded'; reviewId: string };
 
 type AgentClient = {
   join(path: string): Promise<{ reviewId: string; url: string }>;

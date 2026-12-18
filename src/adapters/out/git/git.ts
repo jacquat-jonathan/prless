@@ -29,6 +29,17 @@ function run(repo: string, args: string[], okCodes: number[] = [0]): Promise<Run
   });
 }
 
+/** The top level of the checkout holding `path`, with symlinks resolved: one checkout, one path. */
+export async function checkoutRoot(path: string): Promise<string> {
+  let top: string;
+  try {
+    top = (await run(path, ['rev-parse', '--show-toplevel'])).stdout.trim();
+  } catch {
+    throw new ReviewerError(`${path} is not a git repository`);
+  }
+  return realpath(top);
+}
+
 export async function assertGitRepo(repo: string): Promise<void> {
   try {
     const r = await run(repo, ['rev-parse', '--is-inside-work-tree']);
