@@ -7,6 +7,7 @@ import { createAgentCommand } from '../adapters/in/cli/agent-cli';
 import { runMcpServer } from '../adapters/in/mcp/agent-mcp';
 import { createAgentClient } from '../adapters/out/http/agent-cli-client';
 import { createApp } from './server';
+import packageJson from '../../package.json' with { type: 'json' };
 
 export { defaultDataDir, PREFERRED_PORT } from '../adapters/out/local/review-runtime';
 export type { ReviewOptions, ReviewResult } from '../application/review-launch';
@@ -15,8 +16,8 @@ export const review = createLocalReview({ createApp, assertGitRepo });
 export const runCli = createCli(
   review,
   () => createAgentCommand(createAgentClient(defaultDataDir())),
-  () => runMcpServer(createAgentClient(defaultDataDir())),
-  { version: '0.1.0', dataDir: defaultDataDir },
+  () => runMcpServer(createAgentClient(defaultDataDir()), packageJson.version),
+  { version: packageJson.version, dataDir: defaultDataDir },
 );
 
 try {

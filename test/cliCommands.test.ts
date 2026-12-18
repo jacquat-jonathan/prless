@@ -104,7 +104,7 @@ describe('runDoctor', () => {
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
-      const cli = createCli(async () => ({ url: 'http://127.0.0.1:51000', port: 51000, repoId: 'r1', reused: false }), () => new Command(), undefined, { dataDir: () => dir });
+      const cli = createCli(async () => ({ url: 'http://127.0.0.1:51000', port: 51000, repoId: 'r1', reused: false }), () => new Command(), undefined, { version: '0.0.0-test', dataDir: () => dir });
       const proc = { on: vi.fn(), exit: vi.fn() };
       await cli(['logs'], proc);
       await cli(['doctor'], proc);
