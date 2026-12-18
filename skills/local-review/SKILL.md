@@ -5,7 +5,7 @@ description: Launch, open, or join a local prless review session to review uncom
 
 # Local Review with prless
 
-`prless` is a local PR-style review page for Git changes without a PR. It never modifies the reviewed repository; comments and viewed state live in `~/Library/Application Support/prless`.
+`prless` is a local PR-style review page for Git changes without a PR. It never modifies the reviewed repository; comments and viewed state live in the prless data directory: `$PRLESS_DATA_DIR` when set, otherwise `~/Library/Application Support/prless` on macOS, `%LOCALAPPDATA%\prless` on Windows, and `$XDG_DATA_HOME/prless` (default `~/.local/share/prless`) on Linux and other systems.
 
 ## Joining an Agent Review Session (default when user asks to "join" or review interactively)
 
@@ -14,7 +14,7 @@ description: Launch, open, or join a local prless review session to review uncom
 2. **Send the `url` and `reviewId` to the user immediately** so they can open the session.
 3. Call `wait_for_feedback({ reviewId })` in a loop:
    - If it returns `{ kind: "pending" }`, call `wait_for_feedback` again.
-   - If it returns `{ kind: "batch", batchId, comments }`, address each comment, then call `submit_replies({ reviewId, batchId, replies })` and resume waiting.
+   - If it returns `{ kind: "batch", batchId, feedback }`, address each comment in `feedback.comments`, then call `submit_replies({ reviewId, batchId, replies })` and resume waiting.
    - If it returns `{ kind: "closed" }`, stop.
 
 ### Option B — CLI (`prless --agent`)

@@ -13,11 +13,11 @@ function makeClient() {
 describe('agent MCP server', () => {
   it('handles initialize, ping, tools/list, and tool calls with inline feedback and replies', async () => {
     const { client, join, submit } = makeClient();
-    const handle = createMcpHandler(client, async () => JSON.stringify({ comments: [{ id: 'c1', text: 'Fix this' }] }));
+    const handle = createMcpHandler(client, '9.8.7-test', async () => JSON.stringify({ comments: [{ id: 'c1', text: 'Fix this' }] }));
     const signal = new AbortController().signal;
 
     const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize' }, signal);
-    expect(init?.result).toMatchObject({ serverInfo: { name: 'prless' } });
+    expect(init?.result).toMatchObject({ serverInfo: { name: 'prless', version: '9.8.7-test' } });
     expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal)).toBeNull();
     expect(await handle({ jsonrpc: '2.0', id: 2, method: 'ping' }, signal)).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
 
@@ -57,19 +57,21 @@ describe('agent MCP server', () => {
     let out = '';
     output.on('data', (chunk) => { out += String(chunk); });
 
-    const done = runMcpServer(client, { input, output });
+    const done = runMcpServer(client, '9.8.7-test', { input, output });
     input.write('not-json\n');
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize' })}\n`);
     input.end();
     await done;
 
     const lines = out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(lines[0]).toMatchObject({ error: { code: -32700 } });
     expect(lines[1]).toEqual({ jsonrpc: '2.0', id: 1, result: {} });
+    expect(lines[2]).toMatchObject({ id: 2, result: { serverInfo: { name: 'prless', version: '9.8.7-test' } } });
   });
 
   it('offers the protocol version the client asks for when it knows it, else its newest', async () => {
-    const handle = createMcpHandler(makeClient().client);
+    const handle = createMcpHandler(makeClient().client, '9.8.7-test');
     const signal = new AbortController().signal;
     const version = async (protocolVersion: string) =>
       ((await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion } }, signal))?.result as { protocolVersion?: string } | undefined)?.protocolVersion;
@@ -82,7 +84,7 @@ describe('agent MCP server', () => {
     wait.mockImplementation((_id, signal) => new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason));
     }));
-    const handle = createMcpHandler(client);
+    const handle = createMcpHandler(client, '9.8.7-test');
     const reply = await handle(
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wait_for_feedback', arguments: { reviewId: 'rev-1', timeoutSeconds: 0.02 } } },
       new AbortController().signal,
@@ -102,7 +104,7 @@ describe('agent MCP server', () => {
     const output = new PassThrough();
     let out = '';
     output.on('data', (chunk) => { out += String(chunk); });
-    const done = runMcpServer(client, { input, output });
+    const done = runMcpServer(client, '9.8.7-test', { input, output });
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'wait_for_feedback', arguments: { reviewId: 'rev-1' } } })}\n`);
     input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } })}\n`);
     await vi.waitFor(() => expect(aborted).toBe(true));

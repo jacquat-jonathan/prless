@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,6 +9,7 @@ import { makeTmpRepo } from './helpers/tmpRepo';
 
 const shell = promisify(execFile);
 const binary = resolve(import.meta.dirname, '../bin/prless');
+const packageVersion = async () => (JSON.parse(await readFile(resolve(import.meta.dirname, '../package.json'), 'utf8')) as { version: string }).version;
 
 it('prints root help from an empty directory without creating server data', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'reviewer-help-'));
@@ -75,5 +76,37 @@ it('routes a parser help exit through the CLI lifecycle with status zero', async
     expect(cliProcess.on).not.toHaveBeenCalled();
   } finally {
     stdout.mockRestore();
+  }
+});
+
+it('takes the --version it prints from package.json in the composition root', async () => {
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  try {
+    const cliProcess = { on: vi.fn(), exit: vi.fn() };
+    await runCli(['--version'], cliProcess);
+    expect(stdout).toHaveBeenCalledWith(`${await packageVersion()}\n`);
+    expect(cliProcess.exit).toHaveBeenCalledExactlyOnceWith(0);
+  } finally {
+    stdout.mockRestore();
+  }
+});
+
+it('reports the package.json version from the built binary, for --version and the MCP server', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'prless-version-'));
+  try {
+    const env = { ...process.env, PRLESS_DATA_DIR: join(cwd, 'data') };
+    const version = await packageVersion();
+    const { stdout } = await shell(binary, ['--version'], { cwd, env, timeout: 10_000 });
+    expect(stdout).toBe(`${version}\n`);
+
+    const mcp = spawn(binary, ['mcp'], { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    mcp.stdout.on('data', (chunk) => { out += String(chunk); });
+    const closed = new Promise((done) => mcp.once('close', done));
+    mcp.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' })}\n`);
+    await closed;
+    expect(JSON.parse(out.trim())).toMatchObject({ id: 1, result: { serverInfo: { name: 'prless', version } } });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
   }
 });

@@ -8,15 +8,15 @@ type CliProcess = {
 };
 
 type CliExtras = {
-  version?: string;
+  version: string;
   dataDir?: () => string;
 };
 
-export function createCli(review: ReviewOperation, agentCommand: () => Command, runMcp?: () => Promise<void>, extras: CliExtras = {}) {
+export function createCli(review: ReviewOperation, agentCommand: () => Command, runMcp: (() => Promise<void>) | undefined, extras: CliExtras) {
   return async (args = process.argv.slice(2), cliProcess: CliProcess = process) => {
     const classic = new Command()
       .name('prless')
-      .version(extras.version ?? '0.1.0')
+      .version(extras.version)
       .description('Start or reuse the local prless server for a Git repository.')
       .argument('[path]', 'Git repository to review', '.')
       .option('--no-open', 'Print the review URL without opening a browser')
