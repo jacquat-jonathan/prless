@@ -79,7 +79,8 @@ export function activeBatch(review: ReviewSession): Batch | undefined {
 }
 
 export function hasCredential(review: ReviewSession, role: 'agent' | 'reviewer', digest: string): boolean {
-  return role === 'agent' ? review.agentDigest === digest : review.reviewerDigests.includes(digest);
+  return (role === 'agent' && review.agentDigest === digest)
+    || (role === 'reviewer' && review.reviewerDigests.includes(digest));
 }
 
 export function addReviewerDigest(review: ReviewSession, digest: string) {

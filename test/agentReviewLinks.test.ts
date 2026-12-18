@@ -221,6 +221,29 @@ describe('review status for the agent', () => {
   });
 });
 
+describe('agent presence', () => {
+  it('counts the agent present for three seconds after a wait ends, not after it starts', async () => {
+    vi.useFakeTimers();
+    try {
+      const setup = harness();
+      const service = setup.create();
+      const { reviewId, agentToken, reviewerToken } = await service.join('repo', '/repo');
+      setup.clock.ms = 100_000;
+      const wait = service.wait(reviewId, agentToken, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      setup.clock.ms = 200_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(wait).resolves.toEqual({ kind: 'pending' });
+      setup.clock.ms = 202_999;
+      expect((await service.inspect(reviewId, reviewerToken)).agentConnected).toBe(true);
+      setup.clock.ms = 203_000;
+      expect((await service.inspect(reviewId, reviewerToken)).agentConnected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('one waiter per review', () => {
   it('lets the newest wait take over and returns superseded to the earlier one', async () => {
     vi.useFakeTimers();
