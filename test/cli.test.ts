@@ -5,6 +5,9 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultDataDir, review, runCli } from '../src/bootstrap/cli';
+import { createApp } from '../src/bootstrap/server';
+import { assertGitRepo } from '../src/adapters/out/git/git';
+import { createLocalReview } from '../src/adapters/out/local/review-runtime';
 import { makeTmpRepo } from './helpers/tmpRepo';
 
 const closers: Array<() => Promise<void>> = [];
@@ -35,6 +38,18 @@ describe('review()', () => {
     const info = JSON.parse(await readFile(join(dir, 'server.json'), 'utf8'));
     expect(info).toMatchObject({ port: r.port, pid: process.pid });
     expect((await fetch(`http://127.0.0.1:${r.port}/api/repos`)).status).toBe(200);
+  });
+
+  it('hands the review URL to the browser opener unless opening is turned off', async () => {
+    const dir = await dataDir();
+    const repo = await makeTmpRepo({ 'a.txt': 'x\n' });
+    const openBrowser = vi.fn(async () => ({ status: 'skipped' as const, reason: 'ci' as const }));
+    const local = createLocalReview({ createApp, assertGitRepo, openBrowser });
+    const r = await local(repo.dir, { dataDir: dir, preferredPort: 0 });
+    closers.push(r.close!);
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(r.url);
+    await local(repo.dir, { dataDir: dir, preferredPort: 0, open: false });
+    expect(openBrowser).toHaveBeenCalledOnce();
   });
 
   it('second invocation reuses the running server', async () => {
