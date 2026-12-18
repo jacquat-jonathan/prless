@@ -39,10 +39,12 @@
     "src/adapters/in/http/server.ts",
     "src/adapters/out/os/folder-picker.ts",
     "src/adapters/in/cli/review-cli.ts",
+    "src/adapters/in/cli/commands.ts",
     "src/adapters/out/local/review-runtime.ts",
     "src/bootstrap/cli.ts",
     "src/adapters/in/http/subscriptions.ts",
-    "src/adapters/out/filesystem/watch.ts"
+    "src/adapters/out/filesystem/watch.ts",
+    "src/adapters/out/filesystem/logger.ts"
   ],
   "session": [
     "src/adapters/in/preact/App.tsx",

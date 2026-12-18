@@ -6,6 +6,7 @@ import { createSubscriptions, type StartWatch } from '../adapters/in/http/subscr
 import { createRegistry } from '../adapters/out/filesystem/registry';
 import { createStore } from '../adapters/out/filesystem/store';
 import { watchRepo } from '../adapters/out/filesystem/watch';
+import { appendLog } from '../adapters/out/filesystem/logger';
 import { assertGitRepo, currentBranch, getRawDiff, reviewGit } from '../adapters/out/git/git';
 import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
@@ -27,8 +28,14 @@ export function createApp(opts: {
   }));
   const registry = createRegistry(opts.dataDir, assertGitRepo);
   const subscriptions = createSubscriptions(
-    opts.startWatch ?? ((path, notify) => watchRepo(path, notify, 300, (error) => console.error('reviewer: watcher:', error))),
-    (error) => console.error('reviewer: could not close watcher:', error),
+    opts.startWatch ?? ((path, notify) => watchRepo(path, notify, 300, (error) => {
+      appendLog(opts.dataDir, 'ERROR', `watcher: ${error instanceof Error ? error.message : String(error)}`);
+      console.error('reviewer: watcher:', error);
+    })),
+    (error) => {
+      appendLog(opts.dataDir, 'WARN', `watcher close: ${error instanceof Error ? error.message : String(error)}`);
+      console.error('reviewer: could not close watcher:', error);
+    },
   );
   const agentReviews = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),

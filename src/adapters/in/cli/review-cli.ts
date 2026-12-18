@@ -1,20 +1,27 @@
 import { Command, CommanderError } from 'commander';
 import type { ReviewOperation } from '../../../application/review-launch';
+import { runDoctor, runLogs, runSetup } from './commands';
 
 type CliProcess = {
   on(signal: 'SIGINT' | 'SIGTERM', listener: () => Promise<void>): void;
   exit(code: number): void;
 };
 
-export function createCli(review: ReviewOperation, agentCommand: () => Command, runMcp?: () => Promise<void>) {
+type CliExtras = {
+  version?: string;
+  dataDir?: () => string;
+};
+
+export function createCli(review: ReviewOperation, agentCommand: () => Command, runMcp?: () => Promise<void>, extras: CliExtras = {}) {
   return async (args = process.argv.slice(2), cliProcess: CliProcess = process) => {
     const classic = new Command()
       .name('prless')
+      .version(extras.version ?? '0.1.0')
       .description('Start or reuse the local prless server for a Git repository.')
       .argument('[path]', 'Git repository to review', '.')
       .option('--no-open', 'Print the review URL without opening a browser')
       .showHelpAfterError('Run prless --help for usage.')
-      .addHelpText('after', '\nAgent reviews: prless --agent --help\nMCP server:    prless mcp   (to review a folder named mcp: prless ./mcp)\n\nExamples:\n  prless                Review the current repository\n  prless ./project --no-open')
+      .addHelpText('after', '\nCommands:\n  prless doctor         Check Node, Git, server health, skill and logs\n  prless setup          Install the local-review AI skill and print MCP setup\n  prless logs           Show recent local server/CLI logs\n  prless mcp            Start the MCP server (for a folder named mcp: prless ./mcp)\n  prless --agent --help Agent review protocol\n\nExamples:\n  prless                Review the current repository\n  prless ./project --no-open')
       .exitOverride()
       .action(async (path: string, { open }: { open: boolean }) => {
         const r = await review(path, { open });
@@ -37,9 +44,16 @@ export function createCli(review: ReviewOperation, agentCommand: () => Command, 
       if (first === '--agent') {
         await agentCommand().parseAsync(remaining, { from: 'user' });
       } else if (first === 'mcp' && remaining.length === 0 && runMcp) {
-        // `review mcp` is the MCP server even in a project with an mcp folder: MCP clients start it from the project root.
-        // Review such a folder with `review ./mcp`.
+        // `prless mcp` is the MCP server even in a project with an mcp folder: MCP clients start it from the project root.
+        // Review such a folder with `prless ./mcp`.
         await runMcp();
+      } else if (first === 'doctor' && remaining.length === 0 && extras.dataDir) {
+        const code = await runDoctor({ dataDir: extras.dataDir() });
+        if (code !== 0) cliProcess.exit(code);
+      } else if (first === 'setup' && remaining.length === 0) {
+        runSetup({});
+      } else if (first === 'logs' && remaining.length === 0 && extras.dataDir) {
+        runLogs(extras.dataDir());
       } else {
         await classic.parseAsync(args, { from: 'user' });
       }

@@ -16,6 +16,7 @@ export const runCli = createCli(
   review,
   () => createAgentCommand(createAgentClient(defaultDataDir())),
   () => runMcpServer(createAgentClient(defaultDataDir())),
+  { version: '0.1.0', dataDir: defaultDataDir },
 );
 
 try {
