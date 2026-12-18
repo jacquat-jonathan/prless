@@ -2,9 +2,15 @@ import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createAgentClient } from '../src/adapters/out/http/agent-cli-client';
+import { createAgentClient, daemonSpawnArgs } from '../src/adapters/out/http/agent-cli-client';
 import { startAgentDaemon } from '../src/bootstrap/agent-daemon';
 import { makeTmpRepo } from './helpers/tmpRepo';
+
+it('uses the bundled agent-daemon.mjs when running from a compiled .mjs entry', () => {
+  const { daemon, args } = daemonSpawnArgs('file:///app/dist/cli/cli.mjs', '/tmp/data');
+  expect(daemon).toBe('/app/dist/cli/agent-daemon.mjs');
+  expect(args).toEqual(['/app/dist/cli/agent-daemon.mjs', '/tmp/data']);
+});
 
 it('serializes concurrent in-process client startup and adopts one ready daemon', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-start-'));

@@ -49,6 +49,13 @@ it('replays one immutable batch across restart and an identical submission witho
     id: reviewId, repoId: 'repo', closed: false, activeBatchId: null, agentConnected: false,
     revisions: [{ id: expect.any(String), branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z' }], replies: [],
   });
+  const liveAbort = new AbortController();
+  const liveWait = first.wait(reviewId, agentToken, liveAbort.signal);
+  await new Promise((r) => setTimeout(r, 10));
+  expect((await first.inspect(reviewId, reviewerToken)).agentConnected).toBe(true);
+  liveAbort.abort();
+  await liveWait;
+  expect((await first.inspect(reviewId, reviewerToken)).agentConnected).toBe(true);
   const a = await first.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Improve the copy' });
   const b = await first.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Clarify the name' });
   setup.setPatch('reviewed patch');
