@@ -1,8 +1,13 @@
 # prless
 
+[![npm version](https://img.shields.io/npm/v/prless)](https://www.npmjs.com/package/prless)
+[![npm downloads](https://img.shields.io/npm/dw/prless)](https://www.npmjs.com/package/prless)
+[![Validate](https://github.com/jacquat-jonathan/prless/actions/workflows/validate.yml/badge.svg)](https://github.com/jacquat-jonathan/prless/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 A PR-style local review page for Git changes, **without a PR**. Review uncommitted work, branch diffs, or stacked PRs in your browser, comment on lines, and either copy comments as a prompt or run a live feedback loop with an AI coding agent over CLI or MCP.
 
-`prless` never writes into the repository you review. Comments and viewed state are stored in your local application data directory (`~/Library/Application Support/prless` on macOS).
+`prless` never writes into the repository you review. Comments and viewed state are stored in your OS application data directory (macOS: `~/Library/Application Support/prless`, Linux: `$XDG_DATA_HOME/prless`, Windows: `%LOCALAPPDATA%\prless`).
 
 ## Install & Run
 
@@ -16,8 +21,11 @@ Or install globally:
 
 ```sh
 npm install -g prless
-prless .
-prless --help
+prless setup                    # install the bundled local-review AI skill & print MCP config
+prless doctor                   # check Node, Git, server health, skill & logs
+prless status                   # show whether the local server is running
+prless stop                     # stop the running local server
+prless logs                     # view recent local logs
 ```
 
 The first run starts a local server on `127.0.0.1:51000` (or the next free port). Running `prless` for another repository while the server is running adds it to the same instance.

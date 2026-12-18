@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appendLog, logFilePath, MAX_LOG_BYTES, readRecentLogs } from '../src/adapters/out/filesystem/logger';
-import { runDoctor, runLogs, runSetup } from '../src/adapters/in/cli/commands';
+import { runDoctor, runLogs, runSetup, runStatus, runStop } from '../src/adapters/in/cli/commands';
 import { createCli } from '../src/adapters/in/cli/review-cli';
+import { defaultDataDir } from '../src/adapters/out/local/review-runtime';
 
 const dirs: string[] = [];
 function makeTmp() {
@@ -107,9 +108,48 @@ describe('runDoctor', () => {
       const proc = { on: vi.fn(), exit: vi.fn() };
       await cli(['logs'], proc);
       await cli(['doctor'], proc);
+      await cli(['status'], proc);
+      await cli(['stop'], proc);
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('No logs yet'));
     } finally {
       logSpy.mockRestore();
     }
+  });
+
+  it('fixes stale and corrupt server.json when --fix is passed, supports --project setup, status, stop, and cross-platform data dirs', async () => {
+    const dir = makeTmp();
+    const home = makeTmp();
+    const project = makeTmp();
+    runSetup({ projectDir: project }, () => undefined);
+    expect(existsSync(join(project, '.claude', 'skills', 'local-review', 'SKILL.md'))).toBe(true);
+
+    writeFileSync(join(dir, 'server.json'), '{bad');
+    const fixCorrupt: string[] = [];
+    await runDoctor({ dataDir: dir, homeDir: home, fix: true }, (l) => fixCorrupt.push(l));
+    expect(fixCorrupt.some((l) => l.includes('removed corrupt server.json'))).toBe(true);
+    expect(existsSync(join(dir, 'server.json'))).toBe(false);
+
+    writeFileSync(join(dir, 'server.json'), JSON.stringify({ port: 51000, pid: 123 }));
+    const fixStale: string[] = [];
+    await runDoctor({ dataDir: dir, homeDir: home, fix: true, checkServer: async () => false }, (l) => fixStale.push(l));
+    expect(fixStale.some((l) => l.includes('removed stale server.json'))).toBe(true);
+
+    const st: string[] = [];
+    expect(await runStatus(dir, async () => true, (l) => st.push(l))).toBe(0);
+    writeFileSync(join(dir, 'server.json'), JSON.stringify({ port: 51000, pid: 456 }));
+    expect(await runStatus(dir, async () => true, (l) => st.push(l))).toBe(0);
+    expect(await runStatus(dir, async () => false, (l) => st.push(l))).toBe(1);
+    const kill = vi.fn();
+    expect(runStop(dir, kill, (l) => st.push(l))).toBe(0);
+    expect(kill).toHaveBeenCalledWith(456, 'SIGTERM');
+    writeFileSync(join(dir, 'server.json'), '{bad');
+    expect(await runStatus(dir, async () => true, (l) => st.push(l))).toBe(1);
+    expect(runStop(dir, () => { throw new Error('gone'); }, (l) => st.push(l))).toBe(0);
+
+    expect(defaultDataDir('darwin', {}, '/h')).toBe('/h/Library/Application Support/prless');
+    expect(defaultDataDir('win32', { LOCALAPPDATA: 'C:/Local' }, '/h')).toBe('C:/Local/prless');
+    expect(defaultDataDir('win32', {}, '/h')).toBe('/h/AppData/Local/prless');
+    expect(defaultDataDir('linux', { XDG_DATA_HOME: '/xdg' }, '/h')).toBe('/xdg/prless');
+    expect(defaultDataDir('linux', {}, '/h')).toBe('/h/.local/share/prless');
   });
 });
