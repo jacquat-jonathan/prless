@@ -31,7 +31,7 @@ async function repliesFrom(file: string): Promise<AgentReplyInput[]> {
 
 async function interruptible(action: (signal: AbortSignal) => Promise<void>) {
   const controller = new AbortController();
-  const stop = () => controller.abort(new Error('Waiting interrupted. Resume with review --agent wait <review-id>.'));
+  const stop = () => controller.abort(new Error('Waiting interrupted. Resume with prless --agent wait <review-id>.'));
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   try {
@@ -43,9 +43,9 @@ async function interruptible(action: (signal: AbortSignal) => Promise<void>) {
 }
 
 export function createAgentCommand(client: AgentClient) {
-  const root = new Command('review --agent')
+  const root = new Command('prless --agent')
     .description('Join a dedicated review and exchange batches with a reviewer.')
-    .showHelpAfterError('Run review --agent --help for usage.')
+    .showHelpAfterError('Run prless --agent --help for usage.')
     .helpCommand(false)
     .exitOverride();
 
@@ -53,8 +53,8 @@ export function createAgentCommand(client: AgentClient) {
     .description('Create a review on the selected Git checkout and print the reviewer URL to stderr.')
     .argument('[path]', 'Git checkout to review', '.')
     .option('--wait', 'Wait for the first batch or for review closure')
-    .showHelpAfterError('Run review --agent join --help for usage.')
-    .addHelpText('after', '\nExample: review --agent join . --wait\nOutput: one joined, batch or closed JSON result on stdout.')
+    .showHelpAfterError('Run prless --agent join --help for usage.')
+    .addHelpText('after', '\nExample: prless --agent join . --wait\nOutput: one joined, batch or closed JSON result on stdout.')
     .action(async (path: string, options: { wait?: boolean }) => interruptible(async signal => {
       const { reviewId, url } = await client.join(path);
       console.error(`Review ${reviewId}: ${url}`);
@@ -66,8 +66,8 @@ export function createAgentCommand(client: AgentClient) {
   const wait = root.command('wait')
     .description('Wait for a batch or review closure. Ctrl-C exits the command while the review stays open.')
     .argument('<review-id>', 'ID printed by join; reuse it to resume an interrupted wait')
-    .showHelpAfterError('Run review --agent wait --help for usage.')
-    .addHelpText('after', '\nExample: review --agent wait REVIEW_ID\nOutput: one batch or closed JSON result on stdout.')
+    .showHelpAfterError('Run prless --agent wait --help for usage.')
+    .addHelpText('after', '\nExample: prless --agent wait REVIEW_ID\nOutput: one batch or closed JSON result on stdout.')
     .action(async (reviewId: string) => interruptible(async signal => {
       print(await client.wait(reviewId, signal));
     }));
@@ -78,8 +78,8 @@ export function createAgentCommand(client: AgentClient) {
     .requiredOption('--batch <batch-id>', 'Batch to answer')
     .requiredOption('--replies <file>', 'JSON array of { commentId, text }. Use [] to publish code without replies.')
     .option('--wait', 'Continue to wait for the next batch or closure')
-    .showHelpAfterError('Run review --agent submit --help for usage.')
-    .addHelpText('after', '\nExample: review --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
+    .showHelpAfterError('Run prless --agent submit --help for usage.')
+    .addHelpText('after', '\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
     .action(async (reviewId: string, options: { batch: string; replies: string; wait?: boolean }) => interruptible(async signal => {
       const submitted = await client.submit(reviewId, options.batch, await repliesFrom(options.replies));
       if (options.wait) {

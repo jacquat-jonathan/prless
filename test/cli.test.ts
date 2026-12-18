@@ -18,8 +18,8 @@ const base = { open: false };
 
 describe('review()', () => {
   it('falls back to the standard data directory with no environment override', () => {
-    vi.stubEnv('REVIEWER_DATA_DIR', undefined);
-    expect(defaultDataDir()).toBe(join(homedir(), 'Library', 'Application Support', 'reviewer'));
+    vi.stubEnv('PRLESS_DATA_DIR', undefined);
+    expect(defaultDataDir()).toBe(join(homedir(), 'Library', 'Application Support', 'prless'));
   });
 
   it('starts a server and writes server.json', async () => {
@@ -103,7 +103,7 @@ describe('review()', () => {
 describe('the CLI entry point', () => {
   it('prints its server address, reuses that server and closes it on termination', async () => {
     const dir = await dataDir();
-    vi.stubEnv('REVIEWER_DATA_DIR', dir);
+    vi.stubEnv('PRLESS_DATA_DIR', dir);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const cliProcess = {
       on: vi.fn<(signal: 'SIGINT' | 'SIGTERM', listener: () => Promise<void>) => void>(),
@@ -120,12 +120,12 @@ describe('the CLI entry point', () => {
     expect(response.ok).toBe(true);
     const repos = await response.json();
     expect(repos).toHaveLength(1);
-    expect(log).toHaveBeenCalledWith(`Reviewer: http://127.0.0.1:${info.port}/?repo=${repos[0].id}`);
+    expect(log).toHaveBeenCalledWith(`prless: http://127.0.0.1:${info.port}/?repo=${repos[0].id}`);
     expect(log).toHaveBeenCalledWith('Press Ctrl-C to stop.');
 
     const reused = { on: vi.fn(), exit: vi.fn() };
     await runCli([repo.dir, '--no-open'], reused);
-    expect(log).toHaveBeenCalledWith('(added to the Reviewer server that is already running)');
+    expect(log).toHaveBeenCalledWith('(added to the prless server that is already running)');
     expect(reused.on).not.toHaveBeenCalled();
     expect(reused.exit).not.toHaveBeenCalled();
 
@@ -144,7 +144,7 @@ describe('the CLI entry point', () => {
     await writeFile(opener, '#!/bin/sh\nprintf "%s" "$1" > "$REVIEWER_TEST_OPENED_URL"\n');
     await chmod(opener, 0o755);
     vi.stubEnv('PATH', `${dir}:${process.env.PATH ?? ''}`);
-    vi.stubEnv('REVIEWER_DATA_DIR', dir);
+    vi.stubEnv('PRLESS_DATA_DIR', dir);
     vi.stubEnv('REVIEWER_TEST_OPENED_URL', marker);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const server = await review(repo.dir, { ...base, dataDir: dir, preferredPort: 0 });
@@ -168,7 +168,7 @@ describe('the CLI entry point', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const cliProcess = { on: vi.fn(), exit: vi.fn() };
     await runCli([dir, '--no-open'], cliProcess);
-    expect(error).toHaveBeenCalledWith(`review: ${dir} is not a git repository`);
+    expect(error).toHaveBeenCalledWith(`prless: ${dir} is not a git repository`);
     expect(cliProcess.exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(cliProcess.on).not.toHaveBeenCalled();
   });

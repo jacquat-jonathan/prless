@@ -7,19 +7,19 @@ import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { makeTmpRepo } from './helpers/tmpRepo';
 
-const binary = resolve(import.meta.dirname, '../bin/review');
+const binary = resolve(import.meta.dirname, '../bin/prless');
 const execute = promisify(execFile);
 
 it.each([
-  [[], 'Usage: review [options] [path]', 'review --agent --help'],
-  [['--agent'], 'Usage: review --agent [options] [command]', 'submit'],
-  [['--agent', 'join'], 'Usage: review --agent join [options] [path]', '--wait'],
-  [['--agent', 'wait'], 'Usage: review --agent wait [options] <review-id>', 'Ctrl-C'],
-  [['--agent', 'submit'], 'Usage: review --agent submit [options] <review-id>', '{ commentId, text }'],
+  [[], 'Usage: prless [options] [path]', 'prless --agent --help'],
+  [['--agent'], 'Usage: prless --agent [options] [command]', 'submit'],
+  [['--agent', 'join'], 'Usage: prless --agent join [options] [path]', '--wait'],
+  [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'Ctrl-C'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '{ commentId, text }'],
 ] as const)('prints help for %j without starting a server or reading Git', async (args, usage, text) => {
   const cwd = await mkdtemp(join(tmpdir(), 'reviewer-agent-help-'));
   try {
-    const env = { ...process.env, REVIEWER_DATA_DIR: join(cwd, 'data') };
+    const env = { ...process.env, PRLESS_DATA_DIR: join(cwd, 'data') };
     const { stdout, stderr } = await execute(binary, [...args, '--help'], { cwd, env, timeout: 8_000 });
     expect(stdout).toContain(usage);
     expect(stdout).toContain(text);
@@ -33,11 +33,11 @@ it.each([
 it('reports invalid submit arguments on stderr with command-specific help', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-invalid-'));
   try {
-    const env = { ...process.env, REVIEWER_DATA_DIR: dataDir };
+    const env = { ...process.env, PRLESS_DATA_DIR: dataDir };
     await expect(execute(binary, ['--agent', 'submit', 'review-id', '--batch', 'batch-id'], { env, timeout: 8_000 }))
       .rejects.toMatchObject({
         code: 1, stdout: '',
-        stderr: expect.stringContaining("required option '--replies <file>' not specified\nRun review --agent submit --help for usage."),
+        stderr: expect.stringContaining("required option '--replies <file>' not specified\nRun prless --agent submit --help for usage."),
       });
     expect(await readdir(dataDir)).toEqual([]);
   } finally {
@@ -49,7 +49,7 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-cli-'));
   const repo = await makeTmpRepo({ 'example.txt': 'before\n' });
   await writeFile(join(repo.dir, 'example.txt'), 'first patch\n');
-  const env = { ...process.env, REVIEWER_DATA_DIR: dataDir };
+  const env = { ...process.env, PRLESS_DATA_DIR: dataDir };
   const children: ReturnType<typeof spawn>[] = [];
   const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo.dir, env, timeout: 12_000 });
   function start(...args: string[]) {

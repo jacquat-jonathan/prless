@@ -190,7 +190,7 @@ export function App({ session }: { session: Session }) {
   });
   const currentRepo = repos.find((r) => r.id === repoId);
   useEffect(() => {
-    document.title = currentRepo ? `${currentRepo.name} — Reviewer` : 'Reviewer';
+    document.title = currentRepo ? `${currentRepo.name} — prless` : 'prless';
   }, [currentRepo]);
   useShortcuts(commands);
   if (bindingMissing) return <div class="banner">This review link is missing its reviewer token. Open the original link to resume.</div>;

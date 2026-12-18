@@ -13,7 +13,7 @@ type LocalReviewServer = {
 
 export const PREFERRED_PORT = 51000;
 
-export const defaultDataDir = () => process.env.REVIEWER_DATA_DIR ?? join(homedir(), 'Library', 'Application Support', 'reviewer');
+export const defaultDataDir = () => process.env.PRLESS_DATA_DIR ?? join(homedir(), 'Library', 'Application Support', 'prless');
 
 function readInfo(file: string): { port: number; pid: number } | null {
   try {

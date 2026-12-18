@@ -17,7 +17,7 @@ describe('agent MCP server', () => {
     const signal = new AbortController().signal;
 
     const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize' }, signal);
-    expect(init?.result).toMatchObject({ serverInfo: { name: 'reviewer' } });
+    expect(init?.result).toMatchObject({ serverInfo: { name: 'prless' } });
     expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal)).toBeNull();
     expect(await handle({ jsonrpc: '2.0', id: 2, method: 'ping' }, signal)).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
 

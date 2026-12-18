@@ -8,15 +8,15 @@ import { review, runCli } from '../src/bootstrap/cli';
 import { makeTmpRepo } from './helpers/tmpRepo';
 
 const shell = promisify(execFile);
-const binary = resolve(import.meta.dirname, '../bin/review');
+const binary = resolve(import.meta.dirname, '../bin/prless');
 
 it('prints root help from an empty directory without creating server data', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'reviewer-help-'));
   try {
-    const env = { ...process.env, REVIEWER_DATA_DIR: join(cwd, 'data') };
+    const env = { ...process.env, PRLESS_DATA_DIR: join(cwd, 'data') };
     const { stdout, stderr } = await shell(binary, ['--help'], { cwd, env, timeout: 10_000 });
-    expect(stdout).toContain('Usage: review [options] [path]');
-    expect(stdout).toContain('review ./project --no-open');
+    expect(stdout).toContain('Usage: prless [options] [path]');
+    expect(stdout).toContain('prless ./project --no-open');
     expect(stderr).toBe('');
     expect(await readdir(cwd)).toEqual([]);
   } finally {
@@ -30,11 +30,11 @@ it.each([
 ] as const)('rejects invalid arguments %j with a help hint before starting a review', async (args, message) => {
   const cwd = await mkdtemp(join(tmpdir(), 'reviewer-invalid-'));
   try {
-    const env = { ...process.env, REVIEWER_DATA_DIR: join(cwd, 'data') };
+    const env = { ...process.env, PRLESS_DATA_DIR: join(cwd, 'data') };
     await expect(shell(binary, args, { cwd, env, timeout: 10_000 })).rejects.toMatchObject({
       code: 1,
       stdout: '',
-      stderr: expect.stringContaining(message + '\nRun review --help for usage.'),
+      stderr: expect.stringContaining(message + '\nRun prless --help for usage.'),
     });
     expect(await readdir(cwd)).toEqual([]);
   } finally {
@@ -51,12 +51,12 @@ it('registers the current repository by default and accepts a dash-prefixed path
   const dir = await mkdtemp(join(tmpdir(), 'reviewer-arguments-'));
   const server = await review(root, { dataDir: dir, open: false, preferredPort: 0 });
   try {
-    const env = { ...process.env, REVIEWER_DATA_DIR: dir };
+    const env = { ...process.env, PRLESS_DATA_DIR: dir };
     const current = await shell(binary, ['--no-open'], { cwd: root, env, timeout: 10_000 });
-    expect(current.stdout).toContain(`Reviewer: ${server.url}`);
+    expect(current.stdout).toContain(`prless: ${server.url}`);
     const dashPath = await shell(binary, ['--no-open', '--', '-project'], { cwd: root, env, timeout: 10_000 });
     expect(dashPath.stderr).toBe('');
-    expect(dashPath.stdout).toContain('(added to the Reviewer server that is already running)');
+    expect(dashPath.stdout).toContain('(added to the prless server that is already running)');
     const repos = await (await fetch(`http://127.0.0.1:${server.port}/api/repos`)).json();
     expect(repos).toEqual(expect.arrayContaining([expect.objectContaining({ path: nested })]));
     expect(repos).toHaveLength(2);

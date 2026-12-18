@@ -22,15 +22,15 @@ const test = base.extend<{ environment: Environment }>({
       git('add', 'example.txt');
       git('commit', '-qm', 'Initial');
       await writeFile(join(repo, 'example.txt'), 'first line\nchanged line\nlast line\n');
-      server = spawn(join(root, 'bin/review'), [repo, '--no-open'], {
-        cwd: root, env: { ...process.env, REVIEWER_DATA_DIR: data }, stdio: ['ignore', 'pipe', 'pipe'],
+      server = spawn(join(root, 'bin/prless'), [repo, '--no-open'], {
+        cwd: root, env: { ...process.env, PRLESS_DATA_DIR: data }, stdio: ['ignore', 'pipe', 'pipe'],
       });
       const url = await new Promise<string>((resolveUrl, reject) => {
         let output = '';
         const timer = setTimeout(() => reject(new Error(`CLI did not start: ${output}`)), 15_000);
         const collect = (chunk: Buffer) => {
           output += chunk.toString();
-          const match = output.match(/Reviewer: (http:\/\/\S+)/);
+          const match = output.match(/prless: (http:\/\/\S+)/);
           if (match) { clearTimeout(timer); resolveUrl(match[1]); }
         };
         server!.stdout!.on('data', collect);

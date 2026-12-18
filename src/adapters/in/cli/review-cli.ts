@@ -9,18 +9,18 @@ type CliProcess = {
 export function createCli(review: ReviewOperation, agentCommand: () => Command, runMcp?: () => Promise<void>) {
   return async (args = process.argv.slice(2), cliProcess: CliProcess = process) => {
     const classic = new Command()
-      .name('review')
-      .description('Start or reuse the local Reviewer server for a Git repository.')
+      .name('prless')
+      .description('Start or reuse the local prless server for a Git repository.')
       .argument('[path]', 'Git repository to review', '.')
       .option('--no-open', 'Print the review URL without opening a browser')
-      .showHelpAfterError('Run review --help for usage.')
-      .addHelpText('after', '\nAgent reviews: review --agent --help\nMCP server:    review mcp   (to review a folder named mcp: review ./mcp)\n\nExamples:\n  review                Review the current repository\n  review ./project --no-open')
+      .showHelpAfterError('Run prless --help for usage.')
+      .addHelpText('after', '\nAgent reviews: prless --agent --help\nMCP server:    prless mcp   (to review a folder named mcp: prless ./mcp)\n\nExamples:\n  prless                Review the current repository\n  prless ./project --no-open')
       .exitOverride()
       .action(async (path: string, { open }: { open: boolean }) => {
         const r = await review(path, { open });
-        console.log(`Reviewer: ${r.url}`);
+        console.log(`prless: ${r.url}`);
         if (r.reused) {
-          console.log('(added to the Reviewer server that is already running)');
+          console.log('(added to the prless server that is already running)');
           return;
         }
         console.log('Press Ctrl-C to stop.');
@@ -48,7 +48,7 @@ export function createCli(review: ReviewOperation, agentCommand: () => Command, 
         cliProcess.exit(e.exitCode);
         return;
       }
-      console.error(`review: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`prless: ${e instanceof Error ? e.message : String(e)}`);
       cliProcess.exit(1);
     }
   };

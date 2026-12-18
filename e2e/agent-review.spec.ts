@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-const binary = resolve(import.meta.dirname, '../bin/review');
+const binary = resolve(import.meta.dirname, '../bin/prless');
 
 test('reviewer and CLI exchange two rounds and close the review', async ({ page, context }) => {
   test.setTimeout(60_000);
@@ -19,7 +19,7 @@ test('reviewer and CLI exchange two rounds and close the review', async ({ page,
     git('init', '-q'); git('config', 'user.name', 'Reviewer Test'); git('config', 'user.email', 'test@example.test');
     await writeFile(join(repo, 'example.txt'), 'original\n'); git('add', '.'); git('commit', '-qm', 'Initial');
     await writeFile(join(repo, 'example.txt'), 'first patch\n');
-    const env = { ...process.env, REVIEWER_DATA_DIR: data };
+    const env = { ...process.env, PRLESS_DATA_DIR: data };
     const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo, env, timeout: 15_000 });
     const joined = await run('join', '.');
     const reviewId = (JSON.parse(joined.stdout) as { reviewId: string }).reviewId;

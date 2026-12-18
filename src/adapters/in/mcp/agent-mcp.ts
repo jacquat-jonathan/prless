@@ -123,7 +123,7 @@ export function createMcpHandler(
       return ok({
         protocolVersion: typeof requested === 'string' && PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: 'reviewer', version: '0.1.0' },
+        serverInfo: { name: 'prless', version: '0.1.0' },
       });
     }
     if (msg.method === 'notifications/initialized') return null;

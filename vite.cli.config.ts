@@ -12,13 +12,17 @@ const external = [
 
 export default defineConfig({
   build: {
-    ssr: 'src/bootstrap/cli.ts',
+    ssr: true,
     outDir: 'dist/cli',
     emptyOutDir: true,
     target: 'node20',
     rollupOptions: {
+      input: {
+        cli: 'src/bootstrap/cli.ts',
+        'agent-daemon': 'src/bootstrap/agent-daemon.ts',
+      },
       external: (id) => external.some((pkg) => id === pkg || id.startsWith(`${pkg}/`)),
-      output: { entryFileNames: 'cli.mjs', format: 'es' },
+      output: { entryFileNames: '[name].mjs', chunkFileNames: '[name]-[hash].mjs', format: 'es' },
     },
   },
 });

@@ -2,7 +2,7 @@
 
 A PR-style local review page for Git changes, **without a PR**. Review uncommitted work, branch diffs, or stacked PRs in your browser, comment on lines, and either copy comments as a prompt or run a live feedback loop with an AI coding agent over CLI or MCP.
 
-`prless` never writes into the repository you review. Comments and viewed state are stored in your local application data directory (`~/Library/Application Support/reviewer` on macOS).
+`prless` never writes into the repository you review. Comments and viewed state are stored in your local application data directory (`~/Library/Application Support/prless` on macOS).
 
 ## Install & Run
 

@@ -45,10 +45,11 @@ async function ensureServer(dataDir: string): Promise<string> {
     try {
       const found = await findServer(dataDir);
       if (found) return found;
-      const daemon = fileURLToPath(new URL('../../../bootstrap/agent-daemon.ts', import.meta.url));
+      const bundled = import.meta.url.endsWith('.mjs');
+      const daemon = fileURLToPath(new URL(bundled ? './agent-daemon.mjs' : '../../../bootstrap/agent-daemon.ts', import.meta.url));
       const log = await open(join(dataDir, 'agent-server.log'), 'a', 0o600);
       try {
-        const child = spawn(process.execPath, ['--import', 'tsx', daemon, dataDir], {
+        const child = spawn(process.execPath, bundled ? [daemon, dataDir] : ['--import', 'tsx', daemon, dataDir], {
           cwd: resolve(dirname(daemon), '../..'), detached: true, stdio: ['ignore', log.fd, log.fd],
         });
         let failure: string | undefined;
