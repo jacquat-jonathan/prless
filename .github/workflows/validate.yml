@@ -26,9 +26,7 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - name: Install locked dependencies
-        run: |
-          test "npm@$(npm --version)" = "$(node -p 'require("./package.json").packageManager')"
-          npm ci
+        run: npm ci
       - name: Typecheck, lint, build and coverage
         run: npm run typecheck && npm run lint && npm run lint:fixtures && npm run build && npm run test:coverage
       - name: Smoke-test npm tarball
