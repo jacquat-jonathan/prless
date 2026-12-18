@@ -19,7 +19,10 @@ const base = { open: false };
 describe('review()', () => {
   it('falls back to the standard data directory with no environment override', () => {
     vi.stubEnv('PRLESS_DATA_DIR', undefined);
-    expect(defaultDataDir()).toBe(join(homedir(), 'Library', 'Application Support', 'prless'));
+    const expected = process.platform === 'darwin'
+      ? join(homedir(), 'Library', 'Application Support', 'prless')
+      : join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'prless');
+    expect(defaultDataDir()).toBe(expected);
   });
 
   it('starts a server and writes server.json', async () => {
