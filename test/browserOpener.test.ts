@@ -1,11 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { execFile, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createBrowserOpener } from '../src/adapters/out/os/browser-opener';
 
+const execute = promisify(execFile);
 const url = 'http://127.0.0.1:51000/?repo=r&review=v#reviewer=secret-token';
 
 function fakeSpawn() {
@@ -49,9 +52,40 @@ it.each([
   const open = createBrowserOpener({ platform, env, spawn });
   const result = open(url);
   expect(spawn).toHaveBeenCalledExactlyOnceWith(command, [url], expect.objectContaining({ stdio: 'ignore', env }));
-  expect(children[0].unref).toHaveBeenCalledOnce();
   children[0].emit('exit', 0, null);
   expect(await result).toEqual({ status: 'opened' });
+});
+
+it('keeps an awaited opener referenced until it settles, and lets a background one go at once', async () => {
+  vi.useFakeTimers();
+  const { spawn, children } = fakeSpawn();
+  const awaited = createBrowserOpener({ platform: 'darwin', env: {}, spawn })(url);
+  expect(children[0].unref).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await awaited).toEqual({ status: 'opened' });
+  // Still running after the grace period: the process may now exit without it.
+  expect(children[0].unref).toHaveBeenCalledOnce();
+
+  const background = createBrowserOpener({ platform: 'darwin', env: {}, spawn, background: true })(url);
+  expect(children[1].unref).toHaveBeenCalledOnce();
+  children[1].emit('exit', 0, null);
+  expect(await background).toEqual({ status: 'opened' });
+});
+
+it('keeps the process alive until an awaited opener settles', async () => {
+  const bin = await mkdtemp(join(tmpdir(), 'prless-slow-opener-'));
+  try {
+    // A harmless stand-in for xdg-open that takes a moment and opens nothing.
+    await writeFile(join(bin, 'xdg-open'), '#!/bin/sh\nsleep 0.3\nexit 0\n', { mode: 0o755 });
+    const opener = pathToFileURL(resolve(import.meta.dirname, '../src/adapters/out/os/browser-opener.ts')).href;
+    const script = `const { createBrowserOpener } = await import(${JSON.stringify(opener)});
+      const open = createBrowserOpener({ platform: 'linux', env: { DISPLAY: ':0', PATH: ${JSON.stringify(bin)} } });
+      void open('http://127.0.0.1:1/').then(result => console.log(JSON.stringify(result)));`;
+    const { stdout } = await execute(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { timeout: 10_000 });
+    expect(JSON.parse(stdout)).toEqual({ status: 'opened' });
+  } finally {
+    await rm(bin, { recursive: true, force: true });
+  }
 });
 
 it('reports a non-zero exit, a signal and a failure to start as failed', async () => {

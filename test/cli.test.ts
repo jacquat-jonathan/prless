@@ -164,6 +164,9 @@ describe('the CLI entry point', () => {
     vi.stubEnv('PATH', `${dir}:${process.env.PATH ?? ''}`);
     vi.stubEnv('PRLESS_DATA_DIR', dir);
     vi.stubEnv('REVIEWER_TEST_OPENED_URL', marker);
+    // The opener skips headless sessions; this one runs a stand-in command that only records the URL.
+    for (const name of ['PRLESS_NO_OPEN', 'CI', 'SSH_CONNECTION', 'SSH_TTY']) vi.stubEnv(name, '');
+    vi.stubEnv('DISPLAY', ':0');
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const server = await review(repo.dir, { ...base, dataDir: dir, preferredPort: 0 });
     try {

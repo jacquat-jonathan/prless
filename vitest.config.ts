@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.{ts,tsx}'],
     testTimeout: 20000,
+    // No test may open a real browser window; a test that exercises the opener clears this and stubs the command.
+    env: { PRLESS_NO_OPEN: '1' },
     reporters: ['default', 'junit'],
     outputFile: { junit: 'vitest-report/junit.xml' },
     coverage: {

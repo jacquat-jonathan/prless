@@ -36,7 +36,7 @@ async function alive(port: number): Promise<boolean> {
   }
 }
 
-export function createLocalReview({ createApp, assertGitRepo, openBrowser = createBrowserOpener() }: {
+export function createLocalReview({ createApp, assertGitRepo, openBrowser = createBrowserOpener({ background: true }) }: {
   createApp: (options: { dataDir: string }) => LocalReviewServer;
   assertGitRepo: (path: string) => Promise<void>;
   /** Skips headless sessions (SSH, CI, no display) and PRLESS_NO_OPEN; the URL is printed either way. */
