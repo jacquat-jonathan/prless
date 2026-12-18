@@ -25,6 +25,15 @@ async function findServer(dataDir: string): Promise<string | undefined> {
   }
 }
 
+export function daemonSpawnArgs(moduleUrl: string, dataDir: string): { daemon: string; args: string[] } {
+  if (moduleUrl.endsWith('.mjs')) {
+    const daemon = fileURLToPath(new URL('./agent-daemon.mjs', moduleUrl));
+    return { daemon, args: [daemon, dataDir] };
+  }
+  const daemon = fileURLToPath(new URL('../../../bootstrap/agent-daemon.ts', moduleUrl));
+  return { daemon, args: ['--import', 'tsx', daemon, dataDir] };
+}
+
 async function ensureServer(dataDir: string): Promise<string> {
   const ready = await findServer(dataDir);
   if (ready) return ready;
@@ -45,10 +54,10 @@ async function ensureServer(dataDir: string): Promise<string> {
     try {
       const found = await findServer(dataDir);
       if (found) return found;
-      const daemon = fileURLToPath(new URL('../../../bootstrap/agent-daemon.ts', import.meta.url));
+      const { daemon, args } = daemonSpawnArgs(import.meta.url, dataDir);
       const log = await open(join(dataDir, 'agent-server.log'), 'a', 0o600);
       try {
-        const child = spawn(process.execPath, ['--import', 'tsx', daemon, dataDir], {
+        const child = spawn(process.execPath, args, {
           cwd: resolve(dirname(daemon), '../..'), detached: true, stdio: ['ignore', log.fd, log.fd],
         });
         let failure: string | undefined;

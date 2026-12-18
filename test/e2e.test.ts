@@ -7,12 +7,12 @@ import { makeTmpRepo } from './helpers/tmpRepo';
 
 /** Starts the real `bin/review` command and resolves with its URL once it prints it. */
 function startCli(repo: string, dataDir: string) {
-  const child = spawn(resolve('bin/review'), [repo, '--no-open'], { env: { ...process.env, REVIEWER_DATA_DIR: dataDir } });
+  const child = spawn(resolve('bin/prless'), [repo, '--no-open'], { env: { ...process.env, PRLESS_DATA_DIR: dataDir } });
   const url = new Promise<string>((ok, fail) => {
     let out = '';
     child.stdout.on('data', (d) => {
       out += d;
-      const m = /Reviewer: (http\S+)/.exec(out);
+      const m = /prless: (http\S+)/.exec(out);
       if (m) ok(m[1]);
     });
     child.stderr.on('data', (d) => (out += d));
