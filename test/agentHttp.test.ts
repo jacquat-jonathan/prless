@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createApp } from '../src/bootstrap/server';
 import { createAgentClient } from '../src/adapters/out/http/agent-cli-client';
+import { checkoutRoot } from '../src/adapters/out/git/git';
 import { createAgentCommand } from '../src/adapters/in/cli/agent-cli';
 import { makeTmpRepo } from './helpers/tmpRepo';
 
@@ -17,10 +18,12 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
   try {
     await writeFile(join(dataDir, 'server.json'), JSON.stringify({ port, pid: process.pid }));
     const prefix = `http://127.0.0.1:${port}`;
-    const client = createAgentClient(dataDir);
-    const joined = await client.join(repo.dir);
-    const { reviewId, agentToken } = joined;
-    const reviewUrl = new URL(joined.url);
+    const client = createAgentClient(dataDir, { checkoutRoot, openBrowser: async () => ({ status: 'opened' }) });
+    const joined = await client.join(repo.dir, { open: false });
+    const { reviewId } = joined;
+    // The agent token stays in the private binding file.
+    const { agentToken } = JSON.parse(await readFile(join(dataDir, 'agent-bindings', `${reviewId}.json`), 'utf8')) as { agentToken: string };
+    const reviewUrl = new URL(joined.url!);
     const reviewer = new URLSearchParams(reviewUrl.hash.slice(1)).get('reviewer')!;
     const repoId = reviewUrl.searchParams.get('repo');
     const protocol = `/api/agent/reviews/${reviewId}`;

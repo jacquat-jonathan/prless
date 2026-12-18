@@ -184,6 +184,16 @@ describe('the CLI entry point', () => {
     }
   });
 
+  it('runs agent commands with the client wired to the data directory', async () => {
+    const dir = await dataDir();
+    vi.stubEnv('PRLESS_DATA_DIR', dir);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const cliProcess = { on: vi.fn(), exit: vi.fn() };
+    await runCli(['--agent', 'list', '--all'], cliProcess);
+    expect(cliProcess.exit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual({ kind: 'reviews', reviews: [] });
+  });
+
   it('reports an invalid repo and exits with status 1 without registering signal handlers', async () => {
     const dir = await dataDir();
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);

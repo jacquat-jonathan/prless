@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
-import type { AgentSubmission } from '../../../application/agent-review';
+import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
 import type { AgentReplyInput } from '../../../domain/agent-review';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
@@ -9,14 +9,33 @@ type AgentWaitResult =
   | { kind: 'closed'; reviewId: string }
   | { kind: 'superseded'; reviewId: string };
 
+/** Whether the browser opened, or why it was not opened. */
+type Browser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: string };
+
 type AgentClient = {
-  join(path: string): Promise<{ reviewId: string; url: string }>;
+  join(path: string, options: { forceNew: boolean; open: boolean }): Promise<{
+    reviewId: string; url: string | null; reused: boolean; activeBatchId: string | null; browser: Browser;
+  }>;
+  list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
+  reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: Browser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<AgentWaitResult>;
   submit(reviewId: string, batchId: string, replies: AgentReplyInput[]): Promise<AgentSubmission>;
 };
 
 function print(value: unknown) {
   console.log(JSON.stringify(value));
+}
+
+/** stdout carries one JSON result; the reviewer URL and the browser outcome go to stderr, for the human. */
+function reportBrowser(browser: Browser) {
+  if (browser.status === 'opened') console.error('Opened in your browser.');
+  else console.error(`Browser not opened (${browser.reason}). Open the URL above.`);
+}
+
+async function printWait(client: AgentClient, reviewId: string, signal: AbortSignal) {
+  const result = await client.wait(reviewId, signal);
+  if (result.kind === 'superseded') console.error('Another wait on this review took over; this one stops without feedback.');
+  print(result);
 }
 
 async function repliesFrom(file: string): Promise<AgentReplyInput[]> {
@@ -46,31 +65,63 @@ async function interruptible(action: (signal: AbortSignal) => Promise<void>) {
 export function createAgentCommand(client: AgentClient) {
   const root = new Command('prless --agent')
     .description('Join a dedicated review and exchange batches with a reviewer.')
+    .addHelpText('after', '\nSet PRLESS_NO_OPEN=1 to never open a browser. Over SSH, in CI or without a display the URL is only printed.')
     .showHelpAfterError('Run prless --agent --help for usage.')
     .helpCommand(false)
     .exitOverride();
 
   const join = root.command('join')
-    .description('Create a review on the selected Git checkout and print the reviewer URL to stderr.')
+    .description('Join the open review of the selected Git checkout, or start one, and open it in the browser. The reviewer URL goes to stderr.')
     .argument('[path]', 'Git checkout to review', '.')
     .option('--wait', 'Wait for the first batch or for review closure')
+    .option('--new', 'Start a new review even if this checkout has an open one')
+    .option('--no-open', 'Print the reviewer URL without opening the browser')
     .showHelpAfterError('Run prless --agent join --help for usage.')
-    .addHelpText('after', '\nExample: prless --agent join . --wait\nOutput: one joined, batch or closed JSON result on stdout.')
-    .action(async (path: string, options: { wait?: boolean }) => interruptible(async signal => {
-      const { reviewId, url } = await client.join(path);
-      console.error(`Review ${reviewId}: ${url}`);
+    .addHelpText('after', '\nA second join on the same checkout returns its open review (reused: true). If a reviewer tab is\nalready connected, no new URL is printed: run prless --agent open REVIEW_ID for a fresh link.\n\nExamples:\n  prless --agent join . --wait\n  prless --agent join . --new --no-open\nOutput: one joined, batch or closed JSON result on stdout.')
+    .action(async (path: string, options: { wait?: boolean; new?: boolean; open: boolean }) => interruptible(async signal => {
+      const joined = await client.join(path, { forceNew: options.new ?? false, open: options.open });
+      const { reviewId, url, reused, activeBatchId, browser } = joined;
+      if (url) {
+        console.error(`Review ${reviewId} (${reused ? 'reused' : 'new'}): ${url}`);
+        reportBrowser(browser);
+      } else {
+        console.error(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}`);
+      }
       signal.throwIfAborted();
-      if (options.wait) print(await client.wait(reviewId, signal));
-      else print({ kind: 'joined', reviewId });
+      if (options.wait) await printWait(client, reviewId, signal);
+      else print({ kind: 'joined', reviewId, reused, activeBatchId, browser });
     }));
+
+  const list = root.command('list')
+    .description('List the open reviews of the selected Git checkout, newest first.')
+    .argument('[path]', 'Git checkout whose reviews to list', '.')
+    .option('--all', 'List every review this agent joined, in any checkout, closed ones included')
+    .showHelpAfterError('Run prless --agent list --help for usage.')
+    .addHelpText('after', '\nExample: prless --agent list\nOutput: {"kind":"reviews","reviews":[...]} on stdout.')
+    .action(async (path: string, options: { all?: boolean }) => {
+      print({ kind: 'reviews', reviews: await client.list({ path, all: options.all ?? false }) });
+    });
+
+  const open = root.command('open')
+    .description('Mint a fresh reviewer link for a review and open it, for a tab that was closed or lost. The URL goes to stderr.')
+    .argument('<review-id>', 'ID printed by join or list')
+    .option('--no-open', 'Print the reviewer URL without opening the browser')
+    .showHelpAfterError('Run prless --agent open --help for usage.')
+    .addHelpText('after', '\nExample: prless --agent open REVIEW_ID\nOutput: {"kind":"link","reviewId":...,"browser":...} on stdout.')
+    .action(async (reviewId: string, options: { open: boolean }) => {
+      const link = await client.reopen(reviewId, { open: options.open });
+      console.error(`Review ${link.reviewId}: ${link.url}`);
+      reportBrowser(link.browser);
+      print({ kind: 'link', reviewId: link.reviewId, browser: link.browser });
+    });
 
   const wait = root.command('wait')
     .description('Wait for a batch or review closure. Ctrl-C exits the command while the review stays open.')
     .argument('<review-id>', 'ID printed by join; reuse it to resume an interrupted wait')
     .showHelpAfterError('Run prless --agent wait --help for usage.')
-    .addHelpText('after', '\nExample: prless --agent wait REVIEW_ID\nOutput: one batch or closed JSON result on stdout.')
+    .addHelpText('after', '\nExample: prless --agent wait REVIEW_ID\nOutput: one batch, closed or superseded JSON result on stdout. superseded means a newer\nwait on the same review took over: stop waiting here.')
     .action(async (reviewId: string) => interruptible(async signal => {
-      print(await client.wait(reviewId, signal));
+      await printWait(client, reviewId, signal);
     }));
 
   const submit = root.command('submit')
@@ -86,11 +137,11 @@ export function createAgentCommand(client: AgentClient) {
       if (options.wait) {
         console.error(`Submitted batch ${submitted.batchId} at revision ${submitted.revisionId}.`);
         signal.throwIfAborted();
-        print(await client.wait(reviewId, signal));
+        await printWait(client, reviewId, signal);
       } else {
         print(submitted);
       }
     }));
-  for (const command of [join, wait, submit]) command.exitOverride();
+  for (const command of [join, list, open, wait, submit]) command.exitOverride();
   return root;
 }

@@ -5,8 +5,11 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { checkoutRoot } from '../src/adapters/out/git/git';
 import { createAgentClient } from '../src/adapters/out/http/agent-cli-client';
 import { lineComment } from './fixtures/review-http';
+
+const deps = { checkoutRoot, openBrowser: async () => ({ status: 'opened' as const }) };
 
 it('refuses wrong-review response identities before writing bindings or feedback', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-response-'));
@@ -34,12 +37,35 @@ it('refuses wrong-review response identities before writing bindings or feedback
   const origin = `http://127.0.0.1:${port}`;
   try {
     await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
-    const client = createAgentClient(directory);
+    const client = createAgentClient(directory, deps);
     result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}`, repoId: 'repo', repoPath: '/repo' };
     await expect(client.join('/repo')).rejects.toThrow('invalid review URL');
     expect(await readdir(directory)).toEqual(['server.json']);
     result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo' };
-    await expect(client.join('/repo')).resolves.toEqual(result);
+    await expect(client.join('/repo')).resolves.toEqual({
+      reviewId: id, url: `${origin}/?review=${id}`, reused: false, activeBatchId: null, browser: { status: 'opened' },
+    });
+
+    // The binding now exists: status and link answers are checked as strictly.
+    const status = {
+      reviewId: randomUUID(), repoId: 'repo', repoPath: '/repo', branch: 'main', createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z', closed: false, activeBatchId: null, batchDelivered: false,
+      rounds: 0, openComments: 0, reviewerConnected: false,
+    };
+    result = status;
+    await expect(client.list({ all: true })).rejects.toThrow('different review');
+    result = { ...status, reviewId: id, rounds: -1 };
+    await expect(client.list({ all: true })).rejects.toThrow('invalid agent response');
+    error = true;
+    await expect(client.list({ all: true })).rejects.toThrow('HTTP 502');
+    error = false;
+    result = { reviewId: randomUUID(), url: `${origin}/?review=${id}` };
+    await expect(client.reopen(id, { open: false })).rejects.toThrow('different review');
+    result = { reviewId: id, url: `http://127.0.0.1:1/?review=${id}` };
+    await expect(client.reopen(id, { open: false })).rejects.toThrow('invalid review URL');
+    const link = `${origin}/?review=${id}`;
+    result = { reviewId: id, url: link };
+    await expect(client.reopen(id, { open: false })).resolves.toEqual({ reviewId: id, url: link, browser: { status: 'skipped', reason: 'disabled' } });
     for (const missing of ['repoId', 'repoPath']) {
       result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', [missing]: '' };
       await expect(client.join('/repo')).rejects.toThrow('invalid agent response');

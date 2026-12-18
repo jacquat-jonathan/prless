@@ -11,7 +11,7 @@ export type McpAgentWaitResult =
   | { kind: 'superseded'; reviewId: string };
 
 export type McpAgentClient = {
-  join(path: string): Promise<{ reviewId: string; url: string }>;
+  join(path: string): Promise<{ reviewId: string; url: string | null }>;
   wait(reviewId: string, signal: AbortSignal): Promise<McpAgentWaitResult>;
   submit(reviewId: string, batchId: string, replies: AgentReplyInput[]): Promise<AgentSubmission>;
 };

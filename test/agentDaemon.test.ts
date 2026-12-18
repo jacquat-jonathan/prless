@@ -2,9 +2,12 @@ import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { checkoutRoot } from '../src/adapters/out/git/git';
 import { createAgentClient, daemonSpawnArgs } from '../src/adapters/out/http/agent-cli-client';
 import { startAgentDaemon } from '../src/bootstrap/agent-daemon';
 import { makeTmpRepo } from './helpers/tmpRepo';
+
+const deps = { checkoutRoot, openBrowser: async () => ({ status: 'opened' as const }) };
 
 it('uses the bundled agent-daemon.mjs when running from a compiled .mjs entry', () => {
   const { daemon, args } = daemonSpawnArgs('file:///app/dist/cli/cli.mjs', '/tmp/data');
@@ -19,14 +22,14 @@ it('serializes concurrent in-process client startup and adopts one ready daemon'
   let daemon: number | undefined;
   try {
     await writeFile(metadataPath, JSON.stringify({ port: 0, pid: -1 }));
-    const a = createAgentClient(dataDir);
-    const b = createAgentClient(dataDir);
-    const [first, second] = await Promise.all([a.join(repo.dir), b.join(repo.dir)]);
+    const a = createAgentClient(dataDir, deps);
+    const b = createAgentClient(dataDir, deps);
+    const [first, second] = await Promise.all([a.join(repo.dir, { forceNew: true, open: false }), b.join(repo.dir, { forceNew: true, open: false })]);
     const server = JSON.parse(await readFile(metadataPath, 'utf8')) as { pid: number; port: number };
     daemon = server.pid;
     expect(first.reviewId).not.toBe(second.reviewId);
-    expect(new URL(first.url).origin).toBe(`http://127.0.0.1:${server.port}`);
-    expect(new URL(second.url).origin).toBe(new URL(first.url).origin);
+    expect(new URL(first.url!).origin).toBe(`http://127.0.0.1:${server.port}`);
+    expect(new URL(second.url!).origin).toBe(new URL(first.url!).origin);
     expect((await readdir(dataDir)).sort()).not.toContain('agent-start.lock');
     await writeFile(join(dataDir, 'agent-bindings', `${first.reviewId}.json`), JSON.stringify({ reviewId: first.reviewId, agentToken: 'wrong' }));
     await expect(a.wait(first.reviewId, new AbortController().signal)).rejects.toThrow('Invalid local agent credentials');
