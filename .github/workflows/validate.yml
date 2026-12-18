@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   validate:
-    name: Reviewer validation
+    name: prless validation
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
