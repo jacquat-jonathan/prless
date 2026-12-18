@@ -13,7 +13,12 @@ type LocalReviewServer = {
 
 export const PREFERRED_PORT = 51000;
 
-export const defaultDataDir = () => process.env.PRLESS_DATA_DIR ?? join(homedir(), 'Library', 'Application Support', 'prless');
+export function defaultDataDir(platform = process.platform, env = process.env, home = homedir()): string {
+  if (env.PRLESS_DATA_DIR) return env.PRLESS_DATA_DIR;
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'prless');
+  if (platform === 'win32') return join(env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'), 'prless');
+  return join(env.XDG_DATA_HOME ?? join(home, '.local', 'share'), 'prless');
+}
 
 function readInfo(file: string): { port: number; pid: number } | null {
   try {

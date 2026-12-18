@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { logFilePath, readRecentLogs } from '../../out/filesystem/logger';
@@ -11,6 +11,7 @@ export type DoctorDeps = {
   gitVersion?: () => string;
   dataDir: string;
   homeDir?: string;
+  fix?: boolean;
   checkServer?: (port: number) => Promise<boolean>;
 };
 
@@ -50,9 +51,19 @@ export async function runDoctor(deps: DoctorDeps, log: (line: string) => void = 
     try {
       const info = JSON.parse(readFileSync(infoFile, 'utf8')) as { port: number; pid: number };
       const up = await (deps.checkServer ?? defaultCheckServer)(info.port);
-      checks.push({ label: 'Server', ok: up, detail: up ? `running on 127.0.0.1:${info.port} (pid ${info.pid})` : `stale server.json (port ${info.port} unreachable)` });
+      if (!up && deps.fix) {
+        rmSync(infoFile, { force: true });
+        checks.push({ label: 'Server', ok: true, detail: `removed stale server.json (port ${info.port})` });
+      } else {
+        checks.push({ label: 'Server', ok: up, detail: up ? `running on 127.0.0.1:${info.port} (pid ${info.pid})` : `stale server.json (port ${info.port} unreachable) — run: prless doctor --fix` });
+      }
     } catch {
-      checks.push({ label: 'Server', ok: false, detail: 'corrupt server.json' });
+      if (deps.fix) {
+        rmSync(infoFile, { force: true });
+        checks.push({ label: 'Server', ok: true, detail: 'removed corrupt server.json' });
+      } else {
+        checks.push({ label: 'Server', ok: false, detail: 'corrupt server.json — run: prless doctor --fix' });
+      }
     }
   } else {
     checks.push({ label: 'Server', ok: true, detail: 'not running (starts on demand)' });
@@ -78,14 +89,16 @@ export async function runDoctor(deps: DoctorDeps, log: (line: string) => void = 
 }
 
 export function runSetup(
-  opts: { homeDir?: string; skillSource?: string },
+  opts: { homeDir?: string; projectDir?: string; skillSource?: string },
   log: (line: string) => void = console.log,
 ): number {
   const home = opts.homeDir ?? homedir();
   const bundledSkill = resolve(import.meta.dirname, '../../skills/local-review/SKILL.md');
   const source = opts.skillSource ?? (existsSync(bundledSkill) ? bundledSkill : resolve(import.meta.dirname, '../../../../skills/local-review/SKILL.md'));
-  const targets = [join(home, '.claude', 'skills', 'local-review', 'SKILL.md')];
-  if (existsSync(join(home, '.config', 'opencode'))) {
+  const targets = opts.projectDir
+    ? [join(opts.projectDir, '.claude', 'skills', 'local-review', 'SKILL.md')]
+    : [join(home, '.claude', 'skills', 'local-review', 'SKILL.md')];
+  if (!opts.projectDir && existsSync(join(home, '.config', 'opencode'))) {
     targets.push(join(home, '.config', 'opencode', 'skills', 'local-review', 'SKILL.md'));
   }
   for (const dest of targets) {
@@ -97,6 +110,50 @@ export function runSetup(
   log('  Claude Code: claude mcp add --scope user prless -- npx -y prless mcp');
   log('  OpenCode:    add "prless": { "type": "local", "command": ["npx", "-y", "prless", "mcp"] } to ~/.config/opencode/opencode.json');
   return 0;
+}
+
+export async function runStatus(
+  dataDir: string,
+  checkServer: (port: number) => Promise<boolean> = defaultCheckServer,
+  log: (line: string) => void = console.log,
+): Promise<number> {
+  const infoFile = join(dataDir, 'server.json');
+  if (!existsSync(infoFile)) {
+    log('prless server is not running.');
+    return 0;
+  }
+  try {
+    const info = JSON.parse(readFileSync(infoFile, 'utf8')) as { port: number; pid: number };
+    const up = await checkServer(info.port);
+    log(up ? `prless server running on http://127.0.0.1:${info.port} (pid ${info.pid})` : `prless server is not reachable (stale server.json on port ${info.port}).`);
+    return up ? 0 : 1;
+  } catch {
+    log('prless server status unknown (corrupt server.json).');
+    return 1;
+  }
+}
+
+export function runStop(
+  dataDir: string,
+  killPid: (pid: number, signal: NodeJS.Signals) => void = (pid, sig) => process.kill(pid, sig),
+  log: (line: string) => void = console.log,
+): number {
+  const infoFile = join(dataDir, 'server.json');
+  if (!existsSync(infoFile)) {
+    log('prless server is not running.');
+    return 0;
+  }
+  try {
+    const info = JSON.parse(readFileSync(infoFile, 'utf8')) as { pid: number };
+    killPid(info.pid, 'SIGTERM');
+    rmSync(infoFile, { force: true });
+    log(`Stopped prless server (pid ${info.pid}).`);
+    return 0;
+  } catch {
+    rmSync(infoFile, { force: true });
+    log('Cleaned up stale server.json.');
+    return 0;
+  }
 }
 
 export function runLogs(dataDir: string, count = 50, log: (line: string) => void = console.log): number {
