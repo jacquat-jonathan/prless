@@ -59,6 +59,10 @@ export function createReviewUseCases(
       });
     },
 
+    /** The stored comments and viewed files of a review, as they are: nothing is read from Git or written. */
+    readComments: (repo: string, query: Query): Promise<ReviewData> =>
+      update(repo, query, (review) => ({ review, result: review })),
+
     addComment: (repo: string, query: Query, input: CommentInput) =>
       update(repo, query, (review) => {
         const comment = createComment(input, newIdentity());

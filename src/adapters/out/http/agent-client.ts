@@ -25,6 +25,8 @@ export function createAgentClient(reviewId: string, token: string, base: Session
     ...base,
     // An agent review shows a captured patch; the working tree may have moved on, so its lines cannot fill gaps.
     fileLines: undefined,
+    // An agent review is the place an invitation leads to; it does not invite another agent.
+    inviteAgent: undefined,
     diff: (repo, q) => request(path(repo, 'diff', q), value => isDiff(value, isComment)),
     addComment: (repo, q, comment: NewComment) => request(path(repo, 'comments', q), isComment, 'POST', comment),
     editComment: (repo, q, id, text) => request(path(repo, `comments/${encodeURIComponent(id)}`, q), value => isEdited(value, isComment), 'PATCH', { text }),

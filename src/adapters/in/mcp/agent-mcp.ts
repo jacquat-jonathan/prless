@@ -15,8 +15,8 @@ export type McpAgentWaitResult =
 export type McpBrowser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: string };
 
 export type McpAgentClient = {
-  join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget }): Promise<{
-    reviewId: string; url: string | null; reused: boolean; activeBatchId: string | null; browser: McpBrowser;
+  join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget; invite?: string }): Promise<{
+    reviewId: string; url: string | null; reused: boolean; invited: boolean; activeBatchId: string | null; browser: McpBrowser;
     target: CompareTarget; targetMismatch: boolean; branch: string;
   }>;
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
@@ -49,7 +49,7 @@ const PROGRESS_INTERVAL_MS = 15_000;
 const TOOLS = [
   {
     name: 'start_review',
-    description: 'Join the open review of a Git checkout, or start one, and open it in the user\'s browser. Without base the review shows uncommitted changes only, so do not commit while it is open. Returns { reviewId, reused, url, browser, activeBatchId, target, next }. url is null when the review is already open in a connected browser tab. Follow next.',
+    description: 'Join the open review of a Git checkout, or start one, and open it in the user\'s browser. Without base the review shows uncommitted changes only, so do not commit while it is open. Returns { reviewId, reused, invited, url, browser, activeBatchId, target, next }. url is null when the review is already open in a connected browser tab. With invite, joins the review the user started in the page. Follow next.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -58,6 +58,7 @@ const TOOLS = [
         openBrowser: { type: 'boolean', description: 'Open the review in the user\'s browser (default true)' },
         base: { type: 'string', description: 'Compare the branch with this base branch, for example main; commit your fixes when set' },
         head: { type: 'string', description: 'A stack layer to review; needs base' },
+        invite: { type: 'string', description: 'An invitation the user gave you (<review-id>.<code>): join the review they started in the page, with their comments. Takes no new, base or head.' },
       },
     },
   },
@@ -216,6 +217,7 @@ function pathArgument(raw: unknown): string {
 /** What the agent should do after start_review, in a few short sentences. */
 function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>, requested: CompareTarget | undefined): string {
   const steps: string[] = [];
+  if (joined.invited) steps.push('You joined the review the user started in the page; it holds their comments.');
   if (!joined.url) {
     steps.push('The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link.');
   } else if (joined.browser.status === 'opened') {
@@ -292,12 +294,13 @@ export function createMcpHandler(
         if (name === 'start_review') {
           // The agent token stays in the private binding file, as with the CLI; the model only needs the ID and URL.
           const target = targetArgument(args);
+          const invite = optionalString(args.invite, 'invite');
           const joined = await client.join(pathArgument(args.path), {
             forceNew: optionalBoolean(args.new, 'new', false), open: optionalBoolean(args.openBrowser, 'openBrowser', true),
-            ...(target ? { target } : {}),
+            ...(target ? { target } : {}), ...(invite === undefined ? {} : { invite }),
           });
-          const { reviewId, reused, url, browser, activeBatchId } = joined;
-          payload = { reviewId, reused, url, browser, activeBatchId, target: joined.target, next: nextStep(joined, target) };
+          const { reviewId, reused, invited, url, browser, activeBatchId } = joined;
+          payload = { reviewId, reused, invited, url, browser, activeBatchId, target: joined.target, next: nextStep(joined, target) };
         } else if (name === 'list_reviews') {
           payload = { reviews: await client.list({ path: pathArgument(args.path), all: optionalBoolean(args.all, 'all', false) }) };
         } else if (name === 'open_review') {

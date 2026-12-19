@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
-  decodeTarget, isAgentClosure, isAgentJoin, isAgentReview, isAgentReviewerLink, isAgentRoundChanges, isAgentStatus, isAgentSubmission, isAgentTarget,
+  decodeTarget, isAgentClaim, isAgentClosure, isAgentInvitation, isAgentJoin, isAgentReview, parseInvitation, isAgentReviewerLink, isAgentRoundChanges, isAgentStatus, isAgentSubmission, isAgentTarget,
   isAgentWait,
 } from '../src/contracts/http/agent-value';
 
@@ -80,7 +80,7 @@ it('accepts a target answer, a join and a submission only in their complete shap
 });
 
 it('accepts a review with its target and closure, and refuses a malformed or inconsistent one', () => {
-  const review = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+  const review = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
   const closure = { by: 'reviewer', verdict: 'approved', note: 'Thanks', at: '2026-01-01T00:00:00.000Z' };
   expect(isAgentReview(review)).toBe(true);
   expect(isAgentReview({ ...review, closed: true, closure })).toBe(true);
@@ -93,6 +93,7 @@ it('accepts a review with its target and closure, and refuses a malformed or inc
     { closed: true, closure: 'closed' },
     { closed: true, closure: { ...closure, by: 'agent' } },
     ...badTargets.map(target => ({ target })),
+    { awaitingAgent: undefined }, { awaitingAgent: 'yes' },
   ]) {
     expect(isAgentReview({ ...review, ...changed }), JSON.stringify(changed)).toBe(false);
   }
@@ -105,7 +106,7 @@ it('accepts reply outcomes and rounds on a review, and refuses unknown outcomes 
     sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 2, comparable: true,
   };
   const review = {
-    id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null,
+    id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, awaitingAgent: false,
     revisions: [], replies: [reply, { ...reply, id: randomUUID(), outcome: 'question' }], rounds: [round, { ...round, number: 2, submittedRevisionId: null, summary: null, answeredAt: null, replies: 0, comparable: false }],
   };
   expect(isAgentReview(review)).toBe(true);
@@ -177,4 +178,40 @@ it('accepts the changes of a round or its absence, and refuses anything else', (
   ]) {
     expect(isAgentRoundChanges(value), JSON.stringify(value)).toBe(false);
   }
+});
+
+const code = 'Ab_-'.repeat(10) + 'xyz';
+
+it('parses an invitation as a review id and a code, and refuses anything else', () => {
+  const reviewId = randomUUID();
+  expect(parseInvitation(`${reviewId}.${code}`)).toStrictEqual({ reviewId, code });
+  for (const value of [
+    `${reviewId}${code}`, `${reviewId}.${code}.x`, `${reviewId}..${code}`, `review.${code}`, `${reviewId}.${code.slice(1)}`,
+    `${reviewId}.${code}=`, ` ${reviewId}.${code}`, '', undefined, 7,
+  ]) {
+    expect(parseInvitation(value), String(value)).toBeUndefined();
+  }
+});
+
+it('accepts an invitation answer only when the invitation names the same review', () => {
+  const reviewId = randomUUID();
+  const invited = { reviewId, repoId: 'repo', reviewerToken: 'r'.repeat(43), invitation: `${reviewId}.${code}` };
+  expect(isAgentInvitation(invited)).toBe(true);
+  for (const changed of [
+    { reviewId: 'review' }, { repoId: '' }, { reviewerToken: 'short' }, { invitation: `${randomUUID()}.${code}` }, { invitation: code },
+  ]) {
+    expect(isAgentInvitation({ ...invited, ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+  expect(isAgentInvitation(null)).toBe(false);
+});
+
+it('accepts a claim in its complete shape', () => {
+  const claim = { reviewId: randomUUID(), agentToken: 'a'.repeat(43), repoId: 'repo', repoPath: '/repo', target: { mode: 'uncommitted' }, branch: 'main' };
+  expect(isAgentClaim(claim)).toBe(true);
+  for (const changed of [
+    { reviewId: 'x' }, { agentToken: 'short' }, { repoId: '' }, { repoPath: '' }, { branch: '' }, ...badTargets.map(target => ({ target })),
+  ]) {
+    expect(isAgentClaim({ ...claim, ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+  expect(isAgentClaim('claim')).toBe(false);
 });

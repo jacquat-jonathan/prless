@@ -177,6 +177,17 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
 
     const query = queryFor(url);
     if (rest === 'diff' && method === 'GET') return send(res, 200, await reviews.readReview(repo.path, query));
+    if (rest === 'agent-review' && method === 'POST') {
+      // No token, like every classic route: this creates a new review and hands out credentials for it alone.
+      await readBody(req);
+      const source = await reviews.readComments(repo.path, query);
+      const invited = await agentReviews.invite(repo.id, await checkoutRoot(repo.path), query, source);
+      // The review exists either way; if marking fails, the comments stay open here, as before the invite.
+      await reviews.changeComments(repo.path, query, invited.carried, { type: 'confirmCopy' }).catch(() => undefined);
+      res.setHeader('cache-control', 'no-store');
+      const { reviewId, reviewerToken, invitation } = invited;
+      return send(res, 201, { reviewId, repoId: repo.id, reviewerToken, invitation });
+    }
     if (rest === 'comments' && method === 'POST') {
       const input = decodeCommentInput(await readBody(req));
       if (!input) throw new HttpError(400, 'Invalid comment scope, text or location');

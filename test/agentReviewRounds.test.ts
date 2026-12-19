@@ -70,7 +70,7 @@ function harness() {
   const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
   const service = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load, save },
+    storage: { load, save, list: async () => [] },
     snapshotTree: async () => null,
     compareTrees: async () => [],
     capture,

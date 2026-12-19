@@ -19,7 +19,7 @@ function deferred() {
 it('cancels an agent wait when the connection closes and skips writing a response', async () => {
   const reviews = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load: async () => undefined, save: async () => undefined },
+    storage: { load: async () => undefined, save: async () => undefined, list: async () => [] },
     snapshotTree: async () => null,
     compareTrees: async () => [],
     async capture() { return { patch: '', branch: 'main', files: [], commits: { base: null, tip: null } }; },

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSession } from '../../src/application/session';
+import { CANCELLED_INVITATION_NOTE, createSession, invitationCommand, invitationMessage } from '../../src/application/session';
 import type { DiffResponse } from '../../src/contracts/http/review-contract';
 
 const snapshot = (branch: string): DiffResponse => ({ branch, files: [], comments: [], viewed: {} });
@@ -381,7 +381,7 @@ describe('review session', () => {
 
   it('keeps a post-send inspection error until a later inspection succeeds', async () => {
     const { client } = setup();
-    const state = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const state = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
     const agent = { inspect: vi.fn().mockResolvedValueOnce(state).mockRejectedValueOnce(new Error('inspection failed')).mockResolvedValue({ ...state, activeBatchId: 'batch' }), send: vi.fn().mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
@@ -397,7 +397,7 @@ describe('review session', () => {
     const { client } = setup();
     const stale = deferred<import('../../src/contracts/http/agent-contract').AgentReview>();
     const sending = deferred<{ batchId: string; revisionId: string }>();
-    const before = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const before = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
     const agent = { inspect: vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ ...before, activeBatchId: 'batch' }), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     void session.initialize();
@@ -416,7 +416,7 @@ describe('review session', () => {
 
   it('closes the review with the verdict and the note', async () => {
     const { client } = setup();
-    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
     const closure = { by: 'reviewer' as const, verdict: 'dismissed' as const, note: 'Not this way', at: '2026-01-01T00:00:00.000Z' };
     const agent = {
       inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), setTarget: vi.fn(), round: vi.fn(),
@@ -438,7 +438,7 @@ describe('review session', () => {
   it('does not inspect or reload after a send finishes following disposal', async () => {
     const { client } = setup();
     const sending = deferred<{ batchId: string; revisionId: string }>();
-    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
     const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
@@ -457,7 +457,7 @@ describe('review session', () => {
 describe('the compared range of an agent review', () => {
   type Review = import('../../src/contracts/http/agent-contract').AgentReview;
   const review = (target: Review['target'], activeBatchId: string | null = null): Review => ({
-    id: 'review', repoId: 'a', closed: false, closure: null, target, activeBatchId, revisions: [], replies: [], rounds: [],
+    id: 'review', repoId: 'a', closed: false, closure: null, target, activeBatchId, awaitingAgent: false, revisions: [], replies: [], rounds: [],
   });
   const branch = { mode: 'branch', base: 'main' } as const;
   function agentSetup(first: Promise<Review> | Review) {
@@ -665,7 +665,7 @@ describe('round changes', () => {
   });
   async function agentSession(rounds: ReturnType<typeof round>[]) {
     const { client } = setup();
-    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds };
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds };
     const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
@@ -753,7 +753,7 @@ describe('answer detection', () => {
   });
   const review = (rounds: ReturnType<typeof round>[], closed = false) => ({
     id: 'review', repoId: 'a', closed, closure: closed ? { by: 'agent' as const, verdict: null, note: null, at: null } : null,
-    target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds,
+    target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds,
   });
   async function watching(first: ReturnType<typeof review> | Error) {
     vi.useFakeTimers();
@@ -821,5 +821,73 @@ describe('answer detection', () => {
     expect(session.getState().answer).toBeNull();
     await opened;
     done();
+  });
+});
+
+describe('inviting an agent', () => {
+  const invited = { reviewId: 'review', repoId: 'a', reviewerToken: 'r'.repeat(43), invitation: `review.${'c'.repeat(43)}` };
+
+  it('starts an agent review of the current repository and range, then enters it', async () => {
+    const { client } = setup();
+    const inviteAgent = vi.fn().mockResolvedValue(invited);
+    const enterAgentReview = vi.fn();
+    const session = createSession({ ...client, inviteAgent }, { enterAgentReview });
+    expect(session.canInvite).toBe(true);
+    expect(await session.inviteAgent()).toBe('Nothing to invite into');
+    session.activate('a', { mode: 'branch', base: 'main' });
+    expect(await session.inviteAgent()).toBeNull();
+    expect(inviteAgent).toHaveBeenCalledExactlyOnceWith('a', { mode: 'branch', base: 'main' });
+    expect(enterAgentReview).toHaveBeenCalledExactlyOnceWith(invited);
+    inviteAgent.mockRejectedValueOnce(new Error('This checkout already has an open agent review (x).'));
+    expect(await session.inviteAgent()).toBe('This checkout already has an open agent review (x).');
+    expect(session.getState().error).toBeNull();
+    expect(enterAgentReview).toHaveBeenCalledOnce();
+    session.dispose();
+    expect(await session.inviteAgent()).toBe('Nothing to invite into');
+    expect(inviteAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('invites nothing without a way to start or enter an agent review', async () => {
+    const { client } = setup();
+    const inviteAgent = vi.fn().mockResolvedValue(invited);
+    for (const session of [createSession(client, { enterAgentReview: vi.fn() }), createSession({ ...client, inviteAgent })]) {
+      session.activate('a', { mode: 'uncommitted' });
+      expect(session.canInvite).toBe(false);
+      expect(await session.inviteAgent()).toBe('Nothing to invite into');
+    }
+    expect(inviteAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the invitation it was given, and cancels it by closing the review as dismissed before leaving', async () => {
+    const { client } = setup();
+    const agent = {
+      inspect: vi.fn().mockResolvedValue({
+        id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null,
+        awaitingAgent: true, revisions: [], replies: [], rounds: [],
+      }),
+      send: vi.fn(), close: vi.fn().mockResolvedValue({ closed: true, closure: { by: 'reviewer', verdict: 'dismissed', note: null, at: null } }),
+      setTarget: vi.fn(), round: vi.fn(),
+    };
+    const leaveAgentReview = vi.fn();
+    const session = createSession(client, { agent, reviewId: 'review', invitation: invited.invitation, leaveAgentReview });
+    expect(session.getState().invitation).toBe(invited.invitation);
+    expect(createSession(client).getState().invitation).toBeNull();
+    agent.close.mockRejectedValueOnce(new Error('Review is closed'));
+    expect(await session.cancelInvitation()).toBe(false);
+    expect(leaveAgentReview).not.toHaveBeenCalled();
+    expect(await session.cancelInvitation()).toBe(true);
+    expect(agent.close).toHaveBeenLastCalledWith({ verdict: 'dismissed', note: CANCELLED_INVITATION_NOTE });
+    expect(CANCELLED_INVITATION_NOTE).toBe('Cancelled before an agent joined.');
+    expect(leaveAgentReview).toHaveBeenCalledExactlyOnceWith('a');
+    session.dispose();
+  });
+
+  it('words the message and the command to give the agent', () => {
+    const invitation = `review.${'c'.repeat(43)}`;
+    expect(invitationCommand(invitation)).toBe(`prless --agent join --invite ${invitation}`);
+    expect(invitationMessage(invitation)).toBe(
+      `Join my prless review with invitation ${invitation}. Run \`prless --agent join --invite ${invitation}\` in this repository, `
+      + `or call start_review with invite "${invitation}" if you have the prless MCP tools.`,
+    );
   });
 });

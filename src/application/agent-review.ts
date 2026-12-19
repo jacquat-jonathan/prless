@@ -1,5 +1,5 @@
 import {
-  activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, isReplyOutcome, isVerdict,
+  activeBatch, addReviewerDigest, AgentReviewError, blocksInvitation, carryComments, changeThread, checkTarget, claimInvitation, closedResult, closeReview, hasCredential, headMoved, isReplyOutcome, isVerdict,
   optionalText, publicReview, publishBatch, publishSubmission, roundRevisions,
   requireOpen, sameTarget, sortedReplies, summarizeReview,
   type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type ClosedResult, type Closure, type Commits, type ReviewSession, type Revision,
@@ -31,7 +31,17 @@ export type AgentRoundChanges =
 export type AgentReviewStorage = {
   load(id: string): Promise<ReviewSession | undefined>;
   save(review: ReviewSession): Promise<void>;
+  /** Every stored review that can be read; unreadable ones are left out. */
+  list(): Promise<ReviewSession[]>;
 };
+
+/** A review the reviewer's page started for an agent to join: the page's reviewer token and the one-time invitation,
+ *  `<review id>.<code>`. `carried` holds the ids of the page's comments now in the review. */
+export type AgentInvite = { reviewId: string; reviewerToken: string; invitation: string; target: CompareTarget; carried: string[] };
+/** What the agent gets for an invitation: its own credential for the review, created at the claim. */
+export type AgentClaim = { reviewId: string; agentToken: string; repoId: string; repoPath: string; target: CompareTarget; branch: string };
+/** The comments and viewed files of the review the page comes from. */
+export type InviteSource = { comments: Comment[]; viewed: Record<string, string> };
 export type Capture = { patch: string; branch: string; files: FileDiff[]; commits: Commits };
 type Role = 'agent' | 'reviewer';
 type Dependencies = {
@@ -146,6 +156,38 @@ export function createAgentReviews(dependencies: Dependencies) {
       };
       await storage.save(review);
       return { reviewId: review.id, agentToken, reviewerToken, target, branch: initial.branch };
+    },
+    /** The reviewer's page starts a review of its checkout for an agent to join, with its unresolved comments. The review
+     *  has no agent until one claims the invitation. A checkout an agent already reviews gets no second open review. */
+    async invite(repoId: string, repoPath: string, requested: CompareTarget, source: InviteSource): Promise<AgentInvite> {
+      const target = checkTarget(requested);
+      const open = (await storage.list()).find(review => blocksInvitation(review, repoPath));
+      if (open) {
+        throw new AgentReviewError('conflict', `This checkout already has an open agent review (${open.id}). Get its link with prless --agent open ${open.id}, or end it with prless --agent close ${open.id}.`);
+      }
+      const reviewerToken = issueToken();
+      const code = issueToken();
+      const initial = revision(await capture(repoPath, target), target, null);
+      const { comments, carried } = carryComments(source.comments, newId);
+      const review: ReviewSession = {
+        id: newId(), repoId, repoPath,
+        // No agent yet: this token is never handed out, and no agent credential is accepted until the claim replaces it.
+        agentDigest: digest(issueToken()), invitationDigest: digest(code), reviewerDigests: [digest(reviewerToken)],
+        closure: null, target, comments, versions: Object.fromEntries(comments.map(comment => [comment.id, 1])),
+        viewed: { ...source.viewed }, revisions: [initial], batches: [], replies: [],
+      };
+      await storage.save(review);
+      return { reviewId: review.id, reviewerToken, invitation: `${review.id}.${code}`, target, carried };
+    },
+    /** The agent presents the invitation, once, from the review's checkout, and gets a new agent token. */
+    claim(id: string, code: string, repoPath: string): Promise<AgentClaim> {
+      return serialize(id, async () => {
+        const review = await storage.load(id);
+        const agentToken = issueToken();
+        claimInvitation(review, digest(code), repoPath, digest(agentToken));
+        await storage.save(review);
+        return { reviewId: id, agentToken, repoId: review.repoId, repoPath, target: review.target, branch: review.revisions.at(-1)!.branch };
+      });
     },
     async inspect(id: string, token: string) {
       const review = await load(id, 'reviewer', token);
