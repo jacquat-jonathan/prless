@@ -13,11 +13,15 @@ All notable changes to `prless` will be documented in this file.
 - Reply outcomes (`fixed`, `wont-fix`, `question`) and a Markdown round summary on agent submissions, shown as badges, "needs your reply" and a Rounds card in the page.
 - Closing a review with a verdict (approve, approve and ask the agent to commit, or close without approving) and an optional note, which the waiting agent receives.
 - `prless --agent close <review-id> [--note <text>]` and the MCP tool `close_review` end a review from the agent side; they never approve.
+- Round changes: the reviewer page can show only what the agent changed during one round (send to answer), read-only, from a picker in the sub-bar, the Rounds card or `d`.
+- A notice when the agent answers: in the page, in the tab title while the tab is in the background, and as a desktop notification once allowed; the "Tell me when the agent answers" setting turns the title mark and notification off.
+- `GET /api/agent/reviews/<id>/rounds/<batch>` serves a round's changes to the reviewer page.
 
 ### Changed
 - A second wait on the same review takes over; the earlier one returns `superseded`.
 - A reviewer tab without a valid token says how to get a fresh link.
 - Closing a review from the page asks for a verdict.
+- Batches and answers also record a snapshot of the reviewed code under the data directory (`agent-snapshots/`), written without touching the repository; rounds recorded earlier cannot be shown.
 - Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 3. Run `prless stop` after upgrading so the old agent server is replaced.
 
 ## [0.1.0] - 2026-12-18

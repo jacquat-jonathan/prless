@@ -233,3 +233,88 @@ test('agent reviews a branch, commits a fix, and the reviewer approves with a co
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('reviewer sees what the agent changed in a round and is told it answered', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dir = await mkdtemp(join(tmpdir(), 'reviewer-agent-round-'));
+  const repo = join(dir, 'repo'); const data = join(dir, 'data');
+  let daemon: number | undefined;
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+    git('init', '-q'); git('config', 'user.name', 'Reviewer Test'); git('config', 'user.email', 'test@example.test');
+    await writeFile(join(repo, 'a.txt'), 'a\n'); await writeFile(join(repo, 'b.txt'), 'b\n'); await writeFile(join(repo, 'c.txt'), 'c\n');
+    git('add', '.'); git('commit', '-qm', 'Initial');
+    await writeFile(join(repo, 'a.txt'), 'a reviewed\n');
+    const env = { ...process.env, PRLESS_DATA_DIR: data, PRLESS_NO_OPEN: '1' };
+    const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo, env, timeout: 15_000 });
+    const joined = await run('join', '.');
+    const { reviewId } = JSON.parse(joined.stdout) as { reviewId: string };
+    daemon = (JSON.parse(await readFile(join(data, 'server.json'), 'utf8')) as { pid: number }).pid;
+
+    // A recording stand-in for the browser's notifications, allowed already: nothing real can be shown.
+    await page.addInitScript(() => {
+      const shown: { title: string; body: string; tag: string }[] = [];
+      Object.assign(window, { shownNotifications: shown });
+      class RecordingNotification {
+        static permission = 'granted';
+        static requestPermission = () => Promise.resolve('granted');
+        onclick: (() => void) | null = null;
+        constructor(title: string, options: { body: string; tag: string }) {
+          shown.push({ title, ...options });
+        }
+        close() {}
+      }
+      Object.defineProperty(window, 'Notification', { value: RecordingNotification, configurable: true, writable: true });
+    });
+    await page.goto(joined.stderr.match(/https?:\/\/\S+/)![0]);
+    await expect(page.locator('.row .code', { hasText: 'a reviewed' })).toBeVisible();
+    // Nothing is answered yet, so there is no round to pick.
+    await expect(page.getByRole('combobox', { name: 'Changes shown' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'General comment' }).click();
+    await page.locator('textarea').fill('Tidy b and drop c');
+    await page.getByRole('button', { name: 'Add comment' }).click();
+    await page.getByRole('button', { name: 'Send to agent (1)' }).click();
+    await page.getByRole('button', { name: 'Send batch (1)' }).click();
+    const batch = JSON.parse((await run('wait', reviewId)).stdout) as { batchId: string; feedbackPath: string };
+    const feedback = JSON.parse(await readFile(batch.feedbackPath, 'utf8')) as { comments: { id: string }[] };
+
+    // The reviewer is in another window while the agent works.
+    await page.evaluate(() => { document.hasFocus = () => false; });
+    await writeFile(join(repo, 'b.txt'), 'b tidied\n');
+    git('rm', '-q', 'c.txt'); git('commit', '-qm', 'Drop c');
+    const replies = join(dir, 'replies.json');
+    await writeFile(replies, JSON.stringify({ replies: [{ commentId: feedback.comments[0].id, text: 'Tidied', outcome: 'fixed' }], summary: 'Tidied b.\nDropped c.' }));
+    await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
+
+    await expect(page.getByRole('status', { name: 'Agent answered' })).toContainText('The agent answered round 1 (1 reply).', { timeout: 10_000 });
+    await expect.poll(() => page.title()).toMatch(/^● Agent answered — /);
+    const shown = await page.evaluate(() => (window as unknown as { shownNotifications: unknown[] }).shownNotifications);
+    expect(shown).toEqual([{ title: 'prless: the agent answered round 1', body: 'repo · 1 fixed\nTidied b.', tag: `prless-${reviewId}-${batch.batchId}` }]);
+
+    // Round 1 holds what the agent changed, not the reviewer's own edit to a.txt, and nothing can be commented on.
+    await page.getByRole('combobox', { name: 'Changes shown' }).click();
+    await page.getByRole('option', { name: /Round 1 changes/ }).click();
+    const strip = page.getByRole('region', { name: 'Round changes' });
+    await expect(strip).toContainText('Read-only.');
+    await expect(page.locator('.file-item .name')).toHaveText(['b.txt', 'c.txt']);
+    await expect(page.locator('.line-add')).toHaveCount(0);
+    await expect(page.getByRole('status', { name: 'Agent answered' })).toHaveCount(0);
+    await strip.getByRole('button', { name: 'Back to all changes' }).click();
+    await expect(page.locator('.file-item .name')).toHaveText(['a.txt', 'b.txt']);
+    await expect(page.locator('.line-add').first()).toBeAttached();
+
+    // d shows the latest round and goes back.
+    await page.keyboard.press('d');
+    await expect(strip).toBeVisible();
+    await page.keyboard.press('d');
+    await expect(strip).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Agent rounds' })).toContainText('Round 1 · Agent');
+  } finally {
+    if (daemon) {
+      try { process.kill(daemon, 'SIGTERM'); } catch { /* already stopped */ }
+      await expect.poll(async () => { try { await readFile(join(data, 'server.json')); return true; } catch { return false; } }).toBe(false);
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
