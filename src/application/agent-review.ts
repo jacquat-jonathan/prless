@@ -31,6 +31,8 @@ type Role = 'agent' | 'reviewer';
 type Dependencies = {
   storage: AgentReviewStorage;
   capture: (path: string, target: CompareTarget) => Promise<Capture>;
+  /** The id of a snapshot of what `target` shows, kept outside the repository, or null when none could be taken. */
+  snapshotTree: (path: string, reviewId: string, target: CompareTarget) => Promise<string | null>;
   reanchor: (comment: Comment, files: FileDiff[]) => Comment;
   newId: () => string;
   now: () => string;
@@ -68,8 +70,16 @@ export function createAgentReviews(dependencies: Dependencies) {
     });
   }
 
-  function revision(snapshot: Capture, target: CompareTarget): Revision {
-    return { id: newId(), branch: snapshot.branch, patch: snapshot.patch, target, commits: snapshot.commits, capturedAt: now() };
+  function revision(snapshot: Capture, target: CompareTarget, tree: string | null = null): Revision {
+    return {
+      id: newId(), branch: snapshot.branch, patch: snapshot.patch, target, commits: snapshot.commits, capturedAt: now(),
+      ...(tree === null ? {} : { tree }),
+    };
+  }
+
+  /** A batch or an answer is recorded whether or not its snapshot could be taken; without one, its round cannot be shown. */
+  function snapshot(review: ReviewSession, target: CompareTarget): Promise<string | null> {
+    return dependencies.snapshotTree(review.repoPath, review.id, target).catch(() => null);
   }
 
   function edit<T>(id: string, token: string, mutate: (review: ReviewSession) => T): Promise<T> {
@@ -215,11 +225,11 @@ export function createAgentReviews(dependencies: Dependencies) {
         if (!ids.length || selected.length !== ids.length) {
           throw new AgentReviewError('invalid', 'A batch must contain open comments from this review');
         }
-        const snapshot = await capture(review.repoPath, review.target);
-        const captured = revision(snapshot, review.target);
+        const captureSent = await capture(review.repoPath, review.target);
+        const captured = revision(captureSent, review.target, await snapshot(review, review.target));
         const batch = {
           id: newId(), revisionId: captured.id, target: review.target, versions: {}, delivered: false,
-          comments: selected.map(comment => reanchor(comment, snapshot.files)),
+          comments: selected.map(comment => reanchor(comment, captureSent.files)),
         };
         publishBatch(review, batch, captured);
         await storage.save(review);
@@ -279,7 +289,7 @@ export function createAgentReviews(dependencies: Dependencies) {
         )) {
           throw new AgentReviewError('invalid', 'Replies must be nonempty and refer to distinct threads in the batch');
         }
-        const captured = revision(await capture(review.repoPath, batch.target), batch.target);
+        const captured = revision(await capture(review.repoPath, batch.target), batch.target, await snapshot(review, batch.target));
         const sent = review.revisions.find(candidate => candidate.id === batch.revisionId)!;
         publishSubmission(review, batch, captured, replies, newId, summary);
         await storage.save(review);

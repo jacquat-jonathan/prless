@@ -331,3 +331,19 @@ it('rejects a reviewer digest list that is empty, malformed or mixed with the ve
     expect(() => decodeAgentReview(JSON.stringify(stored), review.id)).toThrow('invalid format');
   }
 });
+
+it('keeps a revision\'s snapshot tree in version 3, loads a revision without one, and rejects a malformed tree', () => {
+  const review = richFixture();
+  const [sent, answered] = review.revisions;
+  const withTrees = { ...review, revisions: [{ ...sent, tree: 'd'.repeat(40) }, { ...answered, tree: 'e'.repeat(64) }] };
+  expect(decodeAgentReview(JSON.stringify(v3(withTrees)), review.id)).toEqual(withTrees);
+  const decoded = decodeAgentReview(JSON.stringify(v3(review)), review.id);
+  expect(decoded.revisions[0]).not.toHaveProperty('tree');
+  for (const tree of ['d'.repeat(39), 'd'.repeat(41), 'D'.repeat(40), 'g'.repeat(40), 'd'.repeat(63), '', null, 7, 'HEAD']) {
+    const stored = { ...v3(review), revisions: [{ ...sent, tree }, answered] };
+    expect(() => decodeAgentReview(JSON.stringify(stored), review.id)).toThrow('invalid format');
+  }
+  const older = legacy(fixture(), 2);
+  const treed = { ...older, revisions: older.revisions.map(revision => ({ ...revision, tree: 'd'.repeat(40) })) };
+  expect(() => decodeAgentReview(JSON.stringify(treed), older.id as string)).toThrow('invalid format');
+});

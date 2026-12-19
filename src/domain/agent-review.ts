@@ -62,8 +62,10 @@ export type AgentReview = {
 
 /** The commits a capture compared: where its patch starts and the commit it ends at; null for an unborn repository. */
 export type Commits = { base: string | null; tip: string | null };
-/** A capture of the review's range. `commits` is absent only on revisions stored before commits were recorded. */
-export type Revision = AgentRevision & { patch: string; target: CompareTarget; commits?: Commits };
+/** A capture of the review's range. `commits` is absent only on revisions stored before commits were recorded.
+ *  `tree` is the snapshot of what the target showed, kept by prless outside the repository; it is absent on
+ *  revisions stored before snapshots were taken and when taking one failed. */
+export type Revision = AgentRevision & { patch: string; target: CompareTarget; commits?: Commits; tree?: string };
 /** `summary`, when present, is the agent's nonempty Markdown summary of the round. */
 type Submission = { revisionId: string; replies: AgentReplyInput[]; summary?: string };
 export type Batch = AgentFeedback & {
