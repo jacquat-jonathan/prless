@@ -14,8 +14,8 @@ type AgentWaitResult =
 type Browser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: string };
 
 type AgentClient = {
-  join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget }): Promise<{
-    reviewId: string; url: string | null; reused: boolean; activeBatchId: string | null; browser: Browser;
+  join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget; invite?: string }): Promise<{
+    reviewId: string; url: string | null; reused: boolean; invited: boolean; activeBatchId: string | null; browser: Browser;
     target: CompareTarget; targetMismatch: boolean; branch: string;
   }>;
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
@@ -101,17 +101,25 @@ export function createAgentCommand(client: AgentClient) {
     .option('--no-open', 'Print the reviewer URL without opening the browser')
     .option('--base <branch>', 'Review the branch against this base branch, committed work included; commit your fixes on the branch')
     .option('--head <ref>', 'With --base, review a stack layer: the commits from base to this ref, without the working tree')
+    .option('--invite <invitation>', 'Join the review the reviewer started in the page, with the invitation it shows; takes no --new, --base or --head')
     .showHelpAfterError('Run prless --agent join --help for usage.')
-    .addHelpText('after', '\nA second join on the same checkout returns its open review (reused: true). If a reviewer tab is\nalready connected, no new URL is printed: run prless --agent open REVIEW_ID for a fresh link.\n\nExamples:\n  prless --agent join . --wait\n  prless --agent join . --base main\n  prless --agent join . --new --no-open\nWithout --base the review shows uncommitted changes only: do not commit while it is open.\nOutput: one joined, batch or closed JSON result on stdout.')
-    .action(async (path: string, options: { wait?: boolean; new?: boolean; open: boolean; base?: string; head?: string }) => interruptible(async signal => {
+    .addHelpText('after', '\nA second join on the same checkout returns its open review (reused: true). If a reviewer tab is\nalready connected, no new URL is printed: run prless --agent open REVIEW_ID for a fresh link.\n\nExamples:\n  prless --agent join . --wait\n  prless --agent join . --base main\n  prless --agent join . --new --no-open\n  prless --agent join --invite INVITATION --wait\nWithout --base the review shows uncommitted changes only: do not commit while it is open.\nOutput: one joined, batch or closed JSON result on stdout.')
+    .action(async (path: string, options: { wait?: boolean; new?: boolean; open: boolean; base?: string; head?: string; invite?: string }) => interruptible(async signal => {
+      if (options.invite !== undefined && (options.new || options.base !== undefined || options.head !== undefined)) {
+        join.error('--invite takes no --new, --base or --head');
+      }
       if (options.head !== undefined && options.base === undefined) join.error('--head needs --base');
       const target: CompareTarget | undefined = options.base === undefined ? undefined
         : { mode: 'branch', base: options.base, ...(options.head === undefined ? {} : { head: options.head }) };
-      const joined = await client.join(path, { forceNew: options.new ?? false, open: options.open, ...(target ? { target } : {}) });
-      const { reviewId, url, reused, activeBatchId, browser } = joined;
+      const joined = await client.join(path, {
+        forceNew: options.new ?? false, open: options.open, ...(target ? { target } : {}), ...(options.invite === undefined ? {} : { invite: options.invite }),
+      });
+      const { reviewId, url, reused, invited, activeBatchId, browser } = joined;
       if (url) {
-        console.error(`Review ${reviewId} (${reused ? 'reused' : 'new'}): ${url}`);
+        console.error(`Review ${reviewId} (${invited ? 'invited' : reused ? 'reused' : 'new'}): ${url}`);
         reportBrowser(browser);
+      } else if (invited) {
+        console.error(`Joined review ${reviewId} by invitation. It is open in your browser.`);
       } else {
         console.error(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}`);
       }
@@ -121,7 +129,7 @@ export function createAgentCommand(client: AgentClient) {
       }
       signal.throwIfAborted();
       if (options.wait) await printWait(client, reviewId, signal);
-      else print({ kind: 'joined', reviewId, reused, activeBatchId, browser, target: joined.target, targetMismatch: joined.targetMismatch });
+      else print({ kind: 'joined', reviewId, reused, invited, activeBatchId, browser, target: joined.target, targetMismatch: joined.targetMismatch });
     }));
 
   const list = root.command('list')
