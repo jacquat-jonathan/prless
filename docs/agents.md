@@ -5,7 +5,7 @@ prless supports two ways for an AI coding agent to receive your review comments 
 1. **MCP server (`prless mcp`)**: recommended for **Claude Code**, **OpenCode**, **Antigravity**, **Cursor**, **Codex**, and any stdio MCP client.
 2. **CLI loop (`prless --agent`)**: works in any shell or script without MCP.
 
-Both start a dedicated agent review of the checkout in the local prless server (started on demand) and give you its URL to open in the browser.
+Both join a dedicated agent review of the checkout in the local prless server (started on demand), reusing the checkout's open review if there is one, and open it in your browser.
 
 Comments you write in the browser are saved locally as `open` and are **not** sent to the agent on every save. They are sent all at once when you click **Send to agent** (or press `s`); unless you turned the confirmation off in the settings, a dialog lets you pick which open comments go in the batch.
 
@@ -13,15 +13,53 @@ Comments you write in the browser are saved locally as `open` and are **not** se
 
 ## Available MCP Tools
 
-When connected via `prless mcp`, the agent gets three tools. Each returns its result as JSON text.
+When connected via `prless mcp`, the agent gets five tools. Each returns its result as JSON text.
 
 | Tool | Purpose |
 |---|---|
-| `start_review({ path? })` | Starts a live review of the Git repository at `path` (default `"."`) and returns `{ reviewId, url }`. |
-| `wait_for_feedback({ reviewId, timeoutSeconds? })` | Waits until you click **Send to agent** or close the review. Returns `{ kind: "batch", reviewId, batchId, revisionId, feedback }`, where `feedback` is the batch with its `comments` inline, or `{ kind: "closed", reviewId }`. After `timeoutSeconds` (default 50, at most 600, so a call fits within MCP clients' tool call limits) it returns `{ kind: "pending", reviewId, hint }`, and the agent calls it again. |
+| `start_review({ path?, new?, openBrowser? })` | Joins the open review of the Git checkout at `path` (default `"."`), or starts one, and opens it in your browser. Returns `{ reviewId, reused, url, browser, activeBatchId, next }`. `reused` is `true` when an open review of the same checkout was found; `new: true` always starts a new one. `url` is `null` when the review is already open in a connected browser tab (see below). `browser` is `{ status: "opened" }`, `{ status: "skipped", reason }` or `{ status: "failed", reason }`. `activeBatchId` names a batch that is already waiting. `next` is a short hint for the agent. `openBrowser: false` only returns the URL. |
+| `list_reviews({ path?, all? })` | Lists the open reviews of the checkout at `path` (default `"."`), newest first, as `{ reviews }`. With `all: true` it lists every review this agent joined, in any checkout, closed ones included. Each review is `{ reviewId, repoId, repoPath, branch, createdAt, updatedAt, closed, activeBatchId, batchDelivered, rounds, openComments, reviewerConnected }`. |
+| `open_review({ reviewId, openBrowser? })` | Mints a fresh reviewer link for a review and opens it, for a tab that was closed or lost. Returns `{ reviewId, url, browser }`. |
+| `wait_for_feedback({ reviewId, timeoutSeconds? })` | Waits until you click **Send to agent** or close the review. Returns `{ kind: "batch", reviewId, batchId, revisionId, feedback }`, where `feedback` is the batch with its `comments` inline, or `{ kind: "closed", reviewId }`. After `timeoutSeconds` it returns `{ kind: "pending", reviewId, hint }`, and the agent calls it again. If another wait on the same review starts, the earlier one returns `{ kind: "superseded", reviewId, hint }` without feedback, and the agent stops that wait. |
 | `submit_replies({ reviewId, batchId, replies })` | Captures the updated checkout and publishes the replies, an array of `{ commentId, text }` (may be empty to publish code changes only). Returns `{ kind: "submitted", reviewId, batchId, revisionId }`. |
 
 The agent token that authorizes these calls stays in a private file in the prless data directory; the tools never return it to the model.
+
+### Same checkout, same review
+
+A second `start_review` (or `prless --agent join`) on the same checkout returns its open review instead of a new one, so an agent that lost its context does not leave you with two tabs. "Same checkout" means the repository top level with symlinks resolved: a subdirectory joins the review of its top level, and two Git worktrees are two checkouts. A closed review is never reused; among several open ones the most recently updated wins.
+
+When a reused review has no reviewer tab connected, the agent gets a fresh link and the browser opens it. When a tab asked for the review in the last 90 seconds, no new link is minted and nothing opens: `url` is `null` and the review is already in your browser. If you closed that tab, ask the agent to call `open_review` (or run `prless --agent open <review-id>`). Each review keeps its ten newest reviewer links; an older tab then shows how to get a fresh one.
+
+### Opening the browser
+
+`start_review`, `open_review`, `prless --agent join` and `prless --agent open` open the review in your browser (`open` on macOS, `xdg-open` elsewhere). They skip it, report the reason and still return or print the URL when:
+
+| Reason | When |
+|---|---|
+| `disabled` | `openBrowser: false`, `--no-open`, or the environment variable `PRLESS_NO_OPEN=1` |
+| `ci` | `CI` is set |
+| `ssh` | `SSH_CONNECTION` or `SSH_TTY` is set. The URL points at `127.0.0.1` on the remote machine: forward the port (for example `ssh -L <port>:127.0.0.1:<port>`) to open it locally. |
+| `no-display` | Linux without `DISPLAY` or `WAYLAND_DISPLAY` |
+| `unsupported-platform` | Windows: open the printed URL yourself |
+| `reviewer-connected` | A reused review whose tab is already connected (`url` is `null`) |
+
+A failed opener (not installed, non-zero exit) gives `{ status: "failed", reason }`. `PRLESS_NO_OPEN=1` also stops the classic `prless` command from opening a browser.
+
+### How long a wait lasts
+
+`wait_for_feedback` returns `pending` after `timeoutSeconds`, at most 3600. The default depends on the client that started `prless mcp`: **1500 seconds for Claude Code**, which allows long tool calls on stdio servers, and **50 seconds for every other client**, so a call fits within shorter tool call limits. prless applies the longer default when the client reports the name `claude-code` as it connects; a client that reports any other name gets 50 seconds and can pass `timeoutSeconds`.
+
+While waiting, prless sends a progress notification every 15 seconds when the client asked for progress on the call, so the client can see the call is alive.
+
+Clients with a short tool call limit can pass a longer `timeoutSeconds` after raising that limit. For Codex, raise `tool_timeout_sec` (60 seconds by default) for the `prless` server in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.prless]
+command = "npx"
+args = ["-y", "prless", "mcp"]
+tool_timeout_sec = 1800
+```
 
 ---
 
@@ -99,10 +137,13 @@ Configure a local stdio MCP server named `prless` with:
 For agents without MCP. Each command prints one JSON result on stdout; the review URL and progress messages go to stderr.
 
 ```bash
-# 1. Start a review and wait for the first batch
-#    stderr: Review <review-id>: <url>
+# 1. Join the open review of this checkout, or start one, open it in the browser,
+#    and wait for the first batch
+#    stderr: Review <review-id> (new|reused): <url>
+#            Opened in your browser.   or   Browser not opened (<reason>). Open the URL above.
 #    stdout: {"kind":"batch",...} or {"kind":"closed",...}
-#    (without --wait it prints {"kind":"joined","reviewId":"..."} and returns at once)
+#    (without --wait it prints {"kind":"joined","reviewId":"...","reused":false,"activeBatchId":null,"browser":{"status":"opened"}}
+#    and returns at once)
 prless --agent join . --wait
 
 # 2. Wait for a batch, or resume waiting after Ctrl-C (the review stays open)
@@ -112,7 +153,22 @@ prless --agent wait <review-id>
 prless --agent submit <review-id> --batch <batch-id> --replies replies.json --wait
 ```
 
-A batch result is `{"kind":"batch","reviewId":"...","batchId":"...","revisionId":"...","feedbackPath":"..."}`; read the comments from the JSON file at `feedbackPath`. The CLI wait has no time limit: it returns only on a batch or when you close the review.
+`join` options: `--new` starts a new review even if the checkout has an open one; `--no-open` prints the URL without opening the browser. When the review is reused and a reviewer tab is already connected, stderr says `Review <review-id> (reused) is already open in your browser. For a fresh link run: prless --agent open <review-id>`, and no URL is printed.
+
+To find a review again, or get a fresh link after the tab was closed:
+
+```bash
+# Open reviews of this checkout, newest first; --all lists every review, closed ones included
+#    stdout: {"kind":"reviews","reviews":[{"reviewId":"...","repoPath":"...","closed":false,...}]}
+prless --agent list [path] [--all]
+
+# A fresh reviewer link, opened in the browser (--no-open to only print it)
+#    stderr: Review <review-id>: <url>
+#    stdout: {"kind":"link","reviewId":"...","browser":{"status":"opened"}}
+prless --agent open <review-id> [--no-open]
+```
+
+A batch result is `{"kind":"batch","reviewId":"...","batchId":"...","revisionId":"...","feedbackPath":"..."}`; read the comments from the JSON file at `feedbackPath`. The CLI wait has no time limit: it returns only on a batch or when you close the review. If another wait on the same review starts, the earlier one prints `{"kind":"superseded","reviewId":"..."}` and exits with status 0: stop that wait.
 
 `--replies` takes a file holding a JSON array of `{ "commentId": "...", "text": "..." }`; use `[]` to publish code changes without replies. Without `--wait`, `submit` prints `{"kind":"submitted","reviewId":"...","batchId":"...","revisionId":"..."}`; with `--wait` it reports the submission on stderr and prints the next batch or closed result on stdout.
 
