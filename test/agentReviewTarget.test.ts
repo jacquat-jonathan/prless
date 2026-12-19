@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import { createAgentReviews } from '../src/application/agent-review';
 import {
   checkTarget, closedResult, closeReview, describeTarget, headMoved, includesWorkingTree, sameTarget,
   type Commits, type ReviewSession, type Revision,
 } from '../src/domain/agent-review';
-import type { CompareTarget } from '../src/domain/types';
+import type { Comment, CompareTarget, FileDiff } from '../src/domain/types';
 
 describe('checkTarget', () => {
   it.each([
@@ -104,5 +106,144 @@ describe('headMoved', () => {
     ['the later revision has no commits', revision(plain, at('a')), revision(plain), false],
   ])('%s: %s', (_name, before, after, moved) => {
     expect(headMoved(before, after)).toBe(moved);
+  });
+});
+
+function harness() {
+  const data = new Map<string, ReviewSession>();
+  let token = 0;
+  let identity = 999;
+  let tip: string | null = 'a'.repeat(40);
+  const capture = vi.fn(async (_path: string, target: CompareTarget) => ({
+    patch: `patch of ${describeTarget(target)}`, branch: 'feature', files: [] as FileDiff[], commits: { base: 'b'.repeat(40), tip },
+  }));
+  const load = vi.fn(async (id: string) => structuredClone(data.get(id)));
+  const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
+  const service = createAgentReviews({
+    pendingTransactions: new Map<string, Promise<unknown>>(),
+    storage: { load, save },
+    capture,
+    reanchor: (comment: Comment) => comment,
+    newId: () => `00000000-0000-4000-8000-${String(identity--).padStart(12, '0')}`,
+    issueToken: () => `token-${++token}`,
+    digest: value => createHash('sha256').update(value).digest('hex'),
+    now: () => '2026-01-01T00:00:00.000Z',
+    waitMs: 1_000,
+  });
+  return { service, capture, load, save, data, moveHead(next: string | null) { tip = next; } };
+}
+
+const branch: CompareTarget = { mode: 'branch', base: 'main' };
+
+describe('the compare target of a review', () => {
+  it('captures, stores and reports the target given at join', async () => {
+    const setup = harness();
+    const joined = await setup.service.join('repo', '/repo', { mode: 'branch', base: ' main ' });
+    expect(joined).toEqual({ reviewId: expect.any(String), agentToken: 'token-1', reviewerToken: 'token-2', target: branch });
+    expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo', branch);
+    const stored = setup.data.get(joined.reviewId)!;
+    expect(stored.target).toEqual(branch);
+    expect(stored.revisions).toEqual([expect.objectContaining({ target: branch, patch: 'patch of HEAD against main' })]);
+    expect(await setup.service.inspect(joined.reviewId, joined.reviewerToken)).toMatchObject({ target: branch });
+    expect(await setup.service.status(joined.reviewId, joined.agentToken)).toMatchObject({ target: branch });
+    expect((await setup.service.join('repo', '/repo')).target).toEqual({ mode: 'uncommitted' });
+  });
+
+  it('refuses an invalid target before issuing tokens, capturing or saving', async () => {
+    const setup = harness();
+    await expect(setup.service.join('repo', '/repo', { mode: 'branch' })).rejects.toMatchObject({
+      kind: 'invalid', message: 'A base branch is required in branch mode',
+    });
+    await expect(setup.service.join('repo', '/repo', { mode: 'branch', base: '--output=x' })).rejects.toMatchObject({ kind: 'invalid' });
+    expect(setup.capture).not.toHaveBeenCalled();
+    expect(setup.save).not.toHaveBeenCalled();
+    expect((await setup.service.join('repo', '/repo')).agentToken).toBe('token-1');
+  });
+
+  it('shows the review target in every snapshot', async () => {
+    const setup = harness();
+    const { reviewId, reviewerToken } = await setup.service.join('repo', '/repo', branch);
+    await setup.service.snapshot(reviewId, reviewerToken);
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
+    await setup.service.setTarget(reviewId, reviewerToken, { mode: 'uncommitted', head: 'layer-1' });
+    await setup.service.snapshot(reviewId, reviewerToken);
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', { mode: 'uncommitted', head: 'layer-1' });
+  });
+
+  it('lets the reviewer change the target between batches, then captures and sends with it', async () => {
+    const setup = harness();
+    const { reviewId, reviewerToken, agentToken } = await setup.service.join('repo', '/repo');
+    await expect(setup.service.setTarget(reviewId, agentToken, branch)).rejects.toMatchObject({ kind: 'forbidden' });
+    await expect(setup.service.setTarget(reviewId, reviewerToken, { mode: 'branch', base: '' })).rejects.toMatchObject({ kind: 'invalid' });
+    expect(await setup.service.setTarget(reviewId, reviewerToken, { mode: 'branch', base: 'main ' })).toEqual({ target: branch });
+    expect(setup.data.get(reviewId)?.target).toEqual(branch);
+    await setup.service.snapshot(reviewId, reviewerToken);
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
+
+    setup.save.mockClear();
+    expect(await setup.service.setTarget(reviewId, reviewerToken, branch)).toEqual({ target: branch });
+    expect(setup.save).not.toHaveBeenCalled();
+
+    const comment = await setup.service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Rename it' });
+    const { batchId, revisionId } = await setup.service.send(reviewId, reviewerToken, [comment.id]);
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
+    const stored = setup.data.get(reviewId)!;
+    expect(stored.batches[0]).toMatchObject({ id: batchId, target: branch });
+    expect(stored.revisions.find(revision => revision.id === revisionId)?.target).toEqual(branch);
+
+    const layer: CompareTarget = { mode: 'uncommitted', head: 'layer-1' };
+    await expect(setup.service.setTarget(reviewId, reviewerToken, layer)).rejects.toMatchObject({
+      kind: 'conflict', message: 'The compared range can change once the agent answers the current batch',
+    });
+    expect(setup.data.get(reviewId)?.target).toEqual(branch);
+
+    await setup.service.submit(reviewId, agentToken, batchId, []);
+    expect(await setup.service.setTarget(reviewId, reviewerToken, layer)).toEqual({ target: layer });
+    await setup.service.close(reviewId, reviewerToken);
+    await expect(setup.service.setTarget(reviewId, reviewerToken, branch)).rejects.toMatchObject({
+      kind: 'conflict', message: 'Review is closed',
+    });
+    expect(setup.data.get(reviewId)?.target).toEqual(layer);
+  });
+
+  it('captures a submission with the batch target and warns when HEAD moved under uncommitted changes', async () => {
+    const setup = harness();
+    const plain = await setup.service.join('repo', '/repo');
+    const first = await setup.service.addComment(plain.reviewId, plain.reviewerToken, { scope: 'overall', text: 'Fix it' });
+    const sent = await setup.service.send(plain.reviewId, plain.reviewerToken, [first.id]);
+    setup.moveHead('c'.repeat(40));
+    const submitted = await setup.service.submit(plain.reviewId, plain.agentToken, sent.batchId, []);
+    expect(submitted).toEqual({
+      kind: 'submitted', reviewId: plain.reviewId, batchId: sent.batchId, revisionId: expect.any(String),
+      warning: 'HEAD moved since this batch was sent, and this review compares uncommitted changes, so your commits are not in the diff. Ask the reviewer to compare the branch with its base.',
+    });
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', { mode: 'uncommitted' });
+    const captures = setup.capture.mock.calls.length;
+    expect(await setup.service.submit(plain.reviewId, plain.agentToken, sent.batchId, [])).toEqual({
+      kind: 'submitted', reviewId: plain.reviewId, batchId: sent.batchId, revisionId: submitted.revisionId,
+    });
+    expect(setup.capture).toHaveBeenCalledTimes(captures);
+
+    const second = await setup.service.addComment(plain.reviewId, plain.reviewerToken, { scope: 'overall', text: 'Again' });
+    const resent = await setup.service.send(plain.reviewId, plain.reviewerToken, [second.id]);
+    expect(await setup.service.submit(plain.reviewId, plain.agentToken, resent.batchId, [])).not.toHaveProperty('warning');
+
+    const ranged = await setup.service.join('repo', '/repo', branch);
+    const third = await setup.service.addComment(ranged.reviewId, ranged.reviewerToken, { scope: 'overall', text: 'Commit it' });
+    const batch = await setup.service.send(ranged.reviewId, ranged.reviewerToken, [third.id]);
+    setup.moveHead('d'.repeat(40));
+    expect(await setup.service.submit(ranged.reviewId, ranged.agentToken, batch.batchId, [])).not.toHaveProperty('warning');
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
+  });
+
+  it('submits with the batch target even when the review target changed in storage meanwhile', async () => {
+    const setup = harness();
+    const { reviewId, reviewerToken, agentToken } = await setup.service.join('repo', '/repo', branch);
+    const comment = await setup.service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Check' });
+    const { batchId } = await setup.service.send(reviewId, reviewerToken, [comment.id]);
+    setup.data.get(reviewId)!.target = { mode: 'uncommitted' };
+    const { revisionId } = await setup.service.submit(reviewId, agentToken, batchId, []);
+    expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
+    expect(setup.data.get(reviewId)?.revisions.find(revision => revision.id === revisionId)?.target).toEqual(branch);
   });
 });

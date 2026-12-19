@@ -1,12 +1,11 @@
 import {
-  activeBatch, addReviewerDigest, AgentReviewError, changeThread, closedResult, closeReview, hasCredential, publicReview, publishBatch, publishSubmission,
-  requireOpen, sortedReplies, summarizeReview,
+  activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, publicReview, publishBatch, publishSubmission,
+  requireOpen, sameTarget, sortedReplies, summarizeReview,
   type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type Commits, type ReviewSession, type Revision,
 } from '../domain/agent-review';
 import { currentViewed } from '../domain/viewed';
 import { createComment, threadBefore, type CommentCommand, type CommentInput } from '../domain/comment';
 import type { Comment, CompareTarget, FileDiff } from '../domain/types';
-import type { Query } from './review-model';
 
 export type AgentWait =
   | { kind: 'batch'; reviewId: string; batch: AgentFeedback }
@@ -16,7 +15,8 @@ export type AgentWait =
   | { kind: 'pending' };
 /** A review as the agent sees it, with whether a reviewer page asked for it lately. */
 export type AgentStatus = AgentReviewSummary & { reviewerConnected: boolean };
-export type AgentSubmission = { kind: 'submitted'; reviewId: string; batchId: string; revisionId: string };
+/** `warning` tells the agent something about the round it should pass on, such as commits left out of the diff. */
+export type AgentSubmission = { kind: 'submitted'; reviewId: string; batchId: string; revisionId: string; warning?: string };
 
 export type AgentReviewStorage = {
   load(id: string): Promise<ReviewSession | undefined>;
@@ -103,17 +103,17 @@ export function createAgentReviews(dependencies: Dependencies) {
   }
 
   return {
-    async join(repoId: string, repoPath: string) {
+    async join(repoId: string, repoPath: string, requested: CompareTarget = { mode: 'uncommitted' }) {
+      const target = checkTarget(requested);
       const agentToken = issueToken();
       const reviewerToken = issueToken();
-      const target: CompareTarget = { mode: 'uncommitted' };
       const initial = revision(await capture(repoPath, target), target);
       const review: ReviewSession = {
         id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigests: [digest(reviewerToken)],
         closure: null, target, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
       };
       await storage.save(review);
-      return { reviewId: review.id, agentToken, reviewerToken };
+      return { reviewId: review.id, agentToken, reviewerToken, target };
     },
     async inspect(id: string, token: string) {
       const review = await load(id, 'reviewer', token);
@@ -140,16 +140,32 @@ export function createAgentReviews(dependencies: Dependencies) {
         throw new AgentReviewError('missing', 'Review does not belong to this repository');
       }
     },
-    snapshot(id: string, token: string, query?: Query) {
+    snapshot(id: string, token: string) {
       return serialize(id, async () => {
         const review = await load(id, 'reviewer', token);
-        const { files, branch } = await capture(review.repoPath, query ?? review.target);
+        const { files, branch } = await capture(review.repoPath, review.target);
         const viewed = currentViewed(review.viewed, files);
         if (viewed !== review.viewed) {
           review.viewed = viewed;
           await storage.save(review);
         }
         return { files, viewed, branch, comments: review.comments.map(comment => reanchor(comment, files)) };
+      });
+    },
+    /** The reviewer changes the compared range between rounds; a batch out keeps the range it was sent with. */
+    setTarget(id: string, token: string, requested: CompareTarget) {
+      return serialize(id, async () => {
+        const review = await load(id, 'reviewer', token);
+        requireOpen(review);
+        const target = checkTarget(requested);
+        if (activeBatch(review)) {
+          throw new AgentReviewError('conflict', 'The compared range can change once the agent answers the current batch');
+        }
+        if (!sameTarget(review.target, target)) {
+          review.target = target;
+          await storage.save(review);
+        }
+        return { target };
       });
     },
     addComment(id: string, token: string, input: CommentInput) {
@@ -246,9 +262,15 @@ export function createAgentReviews(dependencies: Dependencies) {
           throw new AgentReviewError('invalid', 'Replies must be nonempty and refer to distinct threads in the batch');
         }
         const captured = revision(await capture(review.repoPath, batch.target), batch.target);
+        const sent = review.revisions.find(candidate => candidate.id === batch.revisionId)!;
         publishSubmission(review, batch, captured, replies, newId);
         await storage.save(review);
-        return { kind: 'submitted', reviewId: id, batchId, revisionId: captured.id };
+        const result: AgentSubmission = { kind: 'submitted', reviewId: id, batchId, revisionId: captured.id };
+        if (!headMoved(sent, captured)) return result;
+        return {
+          ...result,
+          warning: 'HEAD moved since this batch was sent, and this review compares uncommitted changes, so your commits are not in the diff. Ask the reviewer to compare the branch with its base.',
+        };
       });
     },
     close(id: string, token: string) {

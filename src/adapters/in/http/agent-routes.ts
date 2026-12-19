@@ -109,18 +109,8 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       await reviews.checkRepo(id, bearer, repoId);
       response.setHeader('cache-control', 'no-store');
       const { method } = request;
-      if (method === 'GET' && rest === 'diff') {
-        const params = new URL(request.url ?? '/', 'http://localhost').searchParams;
-        const mode = params.get('mode') ?? 'uncommitted';
-        const base = params.get('base') ?? undefined;
-        const head = params.get('head') ?? undefined;
-        if (mode !== 'uncommitted' && mode !== 'branch') throw new AgentReviewError('invalid', 'Unknown review mode');
-        if (mode === 'branch' && !base) throw new AgentReviewError('invalid', 'A base branch is required in branch mode');
-        const query = mode === 'branch'
-          ? (head ? { mode: 'branch' as const, base: base!, head } : { mode: 'branch' as const, base: base! })
-          : (head ? { mode: 'uncommitted' as const, head } : { mode: 'uncommitted' as const });
-        return send(response, 200, await reviews.snapshot(id, bearer, query));
-      }
+      // The review's target decides the range; the page's mode, base or head in the URL are ignored.
+      if (method === 'GET' && rest === 'diff') return send(response, 200, await reviews.snapshot(id, bearer));
       if (method === 'POST' && rest === 'comments') {
         const input = decodeCommentInput(object(await readBody(request)));
         if (!input?.text.trim()) throw new AgentReviewError('invalid', 'Invalid comment scope, text or location');

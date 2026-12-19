@@ -72,6 +72,9 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
     await request(api + 'comments/status' + query, 200, { ids: [line.id], status: 'open' });
     await request(api + 'viewed' + query, 400, { path: 'a.txt', hash: 1 });
     const diff = await request(api + 'diff' + query, 200);
+    // The review's own target decides the range: a mode, base or head in the URL changes nothing.
+    expect(await request(`${api}diff?mode=branch&base=nope&head=-p&review=${reviewId}`, 200)).toEqual(diff);
+    expect(await request(`${api}diff?mode=staged&review=${reviewId}`, 200)).toEqual(diff);
     await request(api + 'viewed' + query, 200, { path: 'a.txt', hash: diff.files[0].hash });
     expect((await request(api + 'diff' + query, 200)).viewed).toEqual({ 'a.txt': diff.files[0].hash });
     await request(api + 'viewed' + query, 200, { path: 'a.txt', hash: null });
