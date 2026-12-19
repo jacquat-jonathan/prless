@@ -35,7 +35,8 @@
     "test:coverage": "vitest run --coverage && node scripts/check-coverage.mjs",
     "validate": "npm run typecheck && npm run lint && npm run lint:fixtures && npm run build && npm run test:coverage && npm run test:mutations && npm run test:e2e",
     "test:e2e": "playwright test",
-    "test:mutations": "stryker run"
+    "test:mutations": "stryker run",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
