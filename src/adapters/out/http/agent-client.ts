@@ -5,6 +5,8 @@ import { isComment } from '../../../contracts/review-value';
 import { call } from './api';
 import { isAck, isDiff, isEdited } from '../../../contracts/http/review-response';
 import type { SessionClient } from '../../../application/review-client';
+import { missingReviewerToken } from '../../../application/session';
+import { ReviewHttpError } from '../../../contracts/http/review-response';
 
 /** A reviewer capability is kept in memory and sent only in authorization headers. */
 export function createAgentClient(reviewId: string, token: string, base: SessionClient) {
@@ -41,7 +43,10 @@ export function createAgentClient(reviewId: string, token: string, base: Session
   };
   return {
     client,
-    inspect: () => request(root, (value): value is AgentReview => isAgentReview(value) && value.id === reviewId),
+    // A refused token (pushed out by newer links, or from another review) gets the way to a fresh link.
+    inspect: () => request(root, (value): value is AgentReview => isAgentReview(value) && value.id === reviewId).catch((error: unknown) => {
+      throw error instanceof ReviewHttpError && error.status === 403 ? new ReviewHttpError(missingReviewerToken(reviewId), 403, error.code) : error;
+    }),
     send: (ids: string[]) => request(`${root}/send`, isAgentPublication, 'POST', { ids }),
     close: () => request(`${root}/close`, isAgentClosed, 'POST', {}),
   };
