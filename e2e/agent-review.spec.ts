@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -314,6 +314,94 @@ test('reviewer sees what the agent changed in a round and is told it answered', 
     if (daemon) {
       try { process.kill(daemon, 'SIGTERM'); } catch { /* already stopped */ }
       await expect.poll(async () => { try { await readFile(join(data, 'server.json')); return true; } catch { return false; } }).toBe(false);
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reviewer invites an agent into a classic review and carries its comments', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dir = await mkdtemp(join(tmpdir(), 'reviewer-agent-invite-'));
+  const repo = join(dir, 'repo'); const data = join(dir, 'data');
+  let server: ChildProcess | undefined;
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+    git('init', '-q'); git('config', 'user.name', 'Reviewer Test'); git('config', 'user.email', 'test@example.test');
+    await writeFile(join(repo, 'example.txt'), 'first line\noriginal line\nlast line\n'); git('add', '.'); git('commit', '-qm', 'Initial');
+    await writeFile(join(repo, 'example.txt'), 'first line\nchanged line\nlast line\n');
+    const env = { ...process.env, PRLESS_DATA_DIR: data, PRLESS_NO_OPEN: '1' };
+    // The classic review, as `prless <repo>` serves it; the agent commands below find the same server.
+    server = spawn(binary, [repo, '--no-open'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const url = await new Promise<string>((resolveUrl, reject) => {
+      let output = '';
+      const timer = setTimeout(() => reject(new Error(`CLI did not start: ${output}`)), 15_000);
+      const collect = (chunk: Buffer) => {
+        output += chunk.toString();
+        const match = output.match(/prless: (http:\/\/\S+)/);
+        if (match) { clearTimeout(timer); resolveUrl(match[1]); }
+      };
+      server!.stdout!.on('data', collect);
+      server!.stderr!.on('data', collect);
+      server!.once('exit', (code) => { clearTimeout(timer); reject(new Error(`CLI exited (${code}): ${output}`)); });
+    });
+    const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo, env, timeout: 15_000 });
+
+    await page.goto(url);
+    await page.getByRole('button', { name: 'Comment on new line 2' }).click();
+    await page.locator('textarea').fill('Rename this line');
+    await page.getByRole('button', { name: 'Add comment' }).click();
+    await expect(page.locator('.comment').filter({ hasText: 'Rename this line' })).toBeVisible();
+    await page.getByRole('button', { name: 'Invite agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Invite an agent' });
+    await expect(dialog).toContainText('1 unresolved comment goes with it and is marked as sent here.');
+    await dialog.getByRole('button', { name: 'Start agent review' }).click();
+
+    // The tab is now the agent review; the token and the invitation left the address bar for tab storage.
+    const panel = page.getByRole('region', { name: 'Invite an agent' });
+    await expect(panel).toContainText('Waiting for an agent to join');
+    const address = new URL(page.url());
+    const reviewId = address.searchParams.get('review')!;
+    expect(reviewId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(address.hash).toBe('');
+    await expect(page.getByRole('status', { name: 'Waiting for an agent to join' })).toBeVisible();
+    await expect(page.locator('.comment').filter({ hasText: 'Rename this line' })).toBeVisible();
+    const message = await panel.locator('pre').textContent();
+    const invitation = message!.match(/--invite (\S+)`/)![1];
+    expect(invitation.startsWith(`${reviewId}.`)).toBe(true);
+    expect(await page.evaluate(() => [location.href, history.length, document.referrer].join(' '))).not.toContain(invitation);
+    expect(await page.evaluate((id) => sessionStorage.getItem(`reviewer.invitation.${id}`), reviewId)).toBe(invitation);
+
+    const joined = await run('join', '--invite', invitation);
+    expect(JSON.parse(joined.stdout)).toMatchObject({ kind: 'joined', reviewId, reused: true, invited: true });
+    expect(joined.stderr).toContain(`Joined review ${reviewId} by invitation. It is open in your browser.`);
+    expect(joined.stdout + joined.stderr).not.toContain(invitation.split('.')[1]);
+    await expect(panel).toHaveCount(0, { timeout: 10_000 });
+
+    await page.getByRole('button', { name: 'Send to agent (1)' }).click();
+    await page.getByRole('button', { name: 'Send batch (1)' }).click();
+    const batch = JSON.parse((await run('wait', reviewId)).stdout) as { batchId: string; feedbackPath: string };
+    const feedback = JSON.parse(await readFile(batch.feedbackPath, 'utf8')) as { comments: { id: string; text: string; anchor?: { startLine: number } }[] };
+    expect(feedback.comments).toMatchObject([{ text: 'Rename this line', anchor: { startLine: 2 } }]);
+    const replies = join(dir, 'replies.json');
+    await writeFile(replies, JSON.stringify([{ commentId: feedback.comments[0].id, text: 'Renamed it', outcome: 'fixed' }]));
+    await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
+    await expect(page.getByText('Renamed it', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Close review' }).click();
+    const close = page.getByRole('dialog', { name: 'Close review' });
+    await close.getByLabel('Approve', { exact: true }).check();
+    await close.getByRole('button', { name: 'Close review' }).click();
+    await expect(page.getByRole('status', { name: 'Agent review · approved' })).toBeVisible();
+
+    // The classic review keeps its comment, marked as sent.
+    await page.goto(`${new URL(url).origin}/?repo=${new URL(url).searchParams.get('repo')}`);
+    await expect(page.locator('.comment').filter({ hasText: 'Rename this line' })).toContainText('sent');
+    await expect(page.getByRole('button', { name: 'Copy as prompt (0)' })).toBeVisible();
+  } finally {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const stopped = new Promise<void>((done) => server!.once('exit', () => done()));
+      server.kill('SIGTERM');
+      await stopped;
     }
     await rm(dir, { recursive: true, force: true });
   }
