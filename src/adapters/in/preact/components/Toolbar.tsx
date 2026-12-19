@@ -109,6 +109,8 @@ export function CompareBar(props: {
   /** Locks the comparison, for example while an agent works on a batch; Refresh stays available. */
   disabled?: boolean;
   lockedReason?: string;
+  /** A few words beside the locked controls saying why they are locked. */
+  lockedHint?: string;
 }) {
   const { query, branches, recentBases = [], disabled = false } = props;
   const locked = disabled ? props.lockedReason : undefined;
@@ -181,6 +183,7 @@ export function CompareBar(props: {
       <button class="icon-button" aria-label="Refresh" title="Refresh the diff (r)" onClick={props.onRefresh}>
         <Icon name="refresh" />
       </button>
+      {disabled && props.lockedHint && <span class="locked-hint" title={locked}>{props.lockedHint}</span>}
     </>
   );
 }

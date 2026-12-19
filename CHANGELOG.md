@@ -26,6 +26,13 @@ All notable changes to `prless` will be documented in this file.
 - Batches and answers also record a snapshot of the reviewed code under the data directory (`agent-snapshots/`), written without touching the repository; rounds recorded earlier cannot be shown.
 - Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 3. Run `prless stop` after upgrading so the old agent server is replaced.
 
+### Fixed
+- The top bar no longer overlaps or clips its buttons in a narrow window: **Invite agent** is a bordered button that shrinks to its icon, and **Notify me** moves to Settings below 800 px.
+- The agent's state is shown in words beside its dot (connected, not waiting, not joined, the closing verdict), and red is kept for a review that could not be loaded.
+- Agent summaries, notes and comments render Markdown headings and quotes, and their long words wrap instead of running off the page; the invitation wraps at spaces.
+- A round whose changes cannot be shown says so in words, in the Rounds card and the changes picker, and the locked compare controls say why they are locked.
+- The close note has the padding of the other text areas, and a fixed thread's badge is green like its reply's.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
