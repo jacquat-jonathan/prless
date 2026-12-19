@@ -1,7 +1,7 @@
 import { applyCommentCommand, type CommentCommand, type ThreadEntry } from './comment';
-import type { Comment } from './types';
+import { REPLY_OUTCOMES, VERDICTS, type Comment, type CompareTarget, type ReplyOutcome, type Verdict } from './types';
 
-export type AgentReplyInput = { commentId: string; text: string };
+export type AgentReplyInput = { commentId: string; text: string; outcome?: ReplyOutcome };
 export type AgentReply = AgentReplyInput & {
   id: string;
   batchId: string;
@@ -17,19 +17,58 @@ export type AgentFeedback = {
   revisionId: string;
   comments: FeedbackComment[];
 };
+/** Who closed a review, and how. A review closed before closures were recorded has neither verdict, note nor time. */
+export type Closure = { by: 'reviewer' | 'agent'; verdict: Verdict | null; note: string | null; at: string | null };
+export { VERDICTS, type Verdict } from './types';
+/** The longest round summary or closing note, in characters. */
+export const MAX_TEXT_LENGTH = 4000;
+
+/** Optional free text from either side: trimmed, null when blank, refused over MAX_TEXT_LENGTH, never cut. */
+export function optionalText(value: string | undefined, field: string): string | null {
+  const text = value?.trim() ?? '';
+  if (text.length > MAX_TEXT_LENGTH) throw new AgentReviewError('invalid', `${field} must be at most ${MAX_TEXT_LENGTH} characters`);
+  return text || null;
+}
+
+export function isReplyOutcome(value: unknown): value is ReplyOutcome {
+  return (REPLY_OUTCOMES as readonly unknown[]).includes(value);
+}
+
+export function isVerdict(value: unknown): value is Verdict {
+  return (VERDICTS as readonly unknown[]).includes(value);
+}
+
+/** One batch and its answer: the revisions it was sent and answered at, and the agent's summary of the round. */
+export type AgentRound = {
+  batchId: string;
+  number: number;
+  sentRevisionId: string;
+  submittedRevisionId: string | null;
+  summary: string | null;
+};
+
 export type AgentReview = {
   id: string;
   repoId: string;
   closed: boolean;
+  closure: Closure | null;
+  target: CompareTarget;
   activeBatchId: string | null;
   agentConnected?: boolean;
   revisions: AgentRevision[];
   replies: AgentReply[];
+  rounds: AgentRound[];
 };
 
-export type Revision = AgentRevision & { patch: string };
-type Submission = { revisionId: string; replies: AgentReplyInput[] };
+/** The commits a capture compared: where its patch starts and the commit it ends at; null for an unborn repository. */
+export type Commits = { base: string | null; tip: string | null };
+/** A capture of the review's range. `commits` is absent only on revisions stored before commits were recorded. */
+export type Revision = AgentRevision & { patch: string; target: CompareTarget; commits?: Commits };
+/** `summary`, when present, is the agent's nonempty Markdown summary of the round. */
+type Submission = { revisionId: string; replies: AgentReplyInput[]; summary?: string };
 export type Batch = AgentFeedback & {
+  /** The range the batch was captured with; its submission is captured with the same one. */
+  target: CompareTarget;
   versions: Record<string, number>;
   delivered: boolean;
   submission?: Submission;
@@ -42,7 +81,9 @@ export type ReviewSession = {
   agentDigest: string;
   /** Digests of the reviewer links issued for this review, oldest first. */
   reviewerDigests: string[];
-  closed: boolean;
+  closure: Closure | null;
+  /** The one range the review shows, captures and sends. */
+  target: CompareTarget;
   comments: Comment[];
   versions: Record<string, number>;
   viewed: Record<string, string>;
@@ -66,6 +107,7 @@ export type AgentReviewSummary = {
   batchDelivered: boolean;
   rounds: number;
   openComments: number;
+  target: CompareTarget;
 };
 
 export class AgentReviewError extends Error {
@@ -97,11 +139,12 @@ export function summarizeReview(review: ReviewSession): AgentReviewSummary {
     branch: review.revisions.at(-1)!.branch,
     createdAt: review.revisions[0].capturedAt,
     updatedAt: times.at(-1)!,
-    closed: review.closed,
+    closed: review.closure !== null,
     activeBatchId: batch?.id ?? null,
     batchDelivered: batch?.delivered ?? false,
     rounds: review.batches.length,
     openComments: review.comments.filter(comment => comment.status === 'open').length,
+    target: review.target,
   };
 }
 
@@ -109,15 +152,81 @@ export function publicReview(review: ReviewSession): AgentReview {
   return {
     id: review.id,
     repoId: review.repoId,
-    closed: review.closed,
+    closed: review.closure !== null,
+    closure: review.closure,
+    target: review.target,
     activeBatchId: activeBatch(review)?.id ?? null,
     revisions: review.revisions.map(({ id, branch, capturedAt }) => ({ id, branch, capturedAt })),
     replies: review.replies,
+    rounds: reviewRounds(review),
   };
 }
 
+/** Every batch as a round, numbered from 1 in the order they were sent. */
+export function reviewRounds(review: ReviewSession): AgentRound[] {
+  return review.batches.map((batch, index) => ({
+    batchId: batch.id,
+    number: index + 1,
+    sentRevisionId: batch.revisionId,
+    submittedRevisionId: batch.submission?.revisionId ?? null,
+    summary: batch.submission?.summary ?? null,
+  }));
+}
+
 export function requireOpen(review: ReviewSession) {
-  if (review.closed) throw new AgentReviewError('conflict', 'Review is closed');
+  if (review.closure) throw new AgentReviewError('conflict', 'Review is closed');
+}
+
+/** Closes a review once: the first closure wins and a later one changes nothing. */
+export function closeReview(review: ReviewSession, closure: Closure): Closure {
+  review.closure ??= closure;
+  return review.closure;
+}
+
+/** What a waiting agent receives once the review is closed: who closed it, the reviewer's verdict and the note. */
+export type ClosedResult = { kind: 'closed'; reviewId: string; closedBy: Closure['by']; verdict: Verdict | null; note: string | null };
+
+export function closedResult(review: ReviewSession): ClosedResult {
+  const { by, verdict, note } = review.closure!;
+  return { kind: 'closed', reviewId: review.id, closedBy: by, verdict, note };
+}
+
+/** A valid, normalized copy of a compare target: trimmed refs, no undefined keys, no base outside branch mode.
+ *  A ref may not start with "-", so Git can never read it as an option. */
+export function checkTarget(value: CompareTarget): CompareTarget {
+  const { mode } = value;
+  if (mode !== 'uncommitted' && mode !== 'branch') throw new AgentReviewError('invalid', 'mode must be uncommitted or branch');
+  if (mode === 'branch' && !value.base) throw new AgentReviewError('invalid', 'A base branch is required in branch mode');
+  const ref = (field: 'base' | 'head', raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) throw new AgentReviewError('invalid', `${field} must not be empty`);
+    if (trimmed.startsWith('-')) throw new AgentReviewError('invalid', `${field} must not start with "-"`);
+    return trimmed;
+  };
+  const base = mode === 'branch' ? { base: ref('base', value.base!) } : {};
+  const head = value.head === undefined ? {} : { head: ref('head', value.head) };
+  return { mode, ...base, ...head };
+}
+
+export function sameTarget(a: CompareTarget, b: CompareTarget): boolean {
+  return a.mode === b.mode && a.base === b.base && a.head === b.head;
+}
+
+/** The range in words, for messages to the agent and the human. `branch` names HEAD when the target has no head. */
+export function describeTarget(target: CompareTarget, branch = 'HEAD'): string {
+  if (target.mode === 'branch') return `${target.head ?? branch} against ${target.base}`;
+  return target.head ? `uncommitted changes against ${target.head}` : 'uncommitted changes';
+}
+
+/** Whether the target shows the working tree: every target but a commit range between two refs. */
+export function includesWorkingTree(target: CompareTarget): boolean {
+  return !(target.mode === 'branch' && target.head);
+}
+
+/** Whether HEAD moved between two captures of plain uncommitted changes: commits made in between are not in the diff. */
+export function headMoved(before: Revision, after: Revision): boolean {
+  const plain = before.target.mode === 'uncommitted' && before.target.head === undefined;
+  return plain && !!before.commits && !!after.commits && before.commits.tip !== after.commits.tip;
 }
 
 export function changeThread(review: ReviewSession, id: string, command: CommentCommand): Comment | null {
@@ -146,19 +255,22 @@ export function publishBatch(review: ReviewSession, batch: Batch, revision: Revi
   review.batches.push(batch);
 }
 
+/** Replies in thread order, an outcome kept only when given, so a reply in the old shape compares equal to itself. */
 export function sortedReplies(replies: AgentReplyInput[]): AgentReplyInput[] {
-  return replies.map(({ commentId, text }) => ({ commentId, text })).sort((a, b) => a.commentId.localeCompare(b.commentId));
+  return replies.map(({ commentId, text, outcome }) => ({ commentId, text, ...(outcome ? { outcome } : {}) }))
+    .sort((a, b) => a.commentId.localeCompare(b.commentId));
 }
 
+/** Publishes the agent's answer to a batch. Every outcome answers a thread left unchanged since the batch. */
 export function publishSubmission(
-  review: ReviewSession, batch: Batch, revision: Revision, replies: AgentReplyInput[], newId: () => string,
+  review: ReviewSession, batch: Batch, revision: Revision, replies: AgentReplyInput[], newId: () => string, summary: string | null,
 ) {
-  for (const { commentId, text } of replies) {
-    review.replies.push({ id: newId(), batchId: batch.id, revisionId: revision.id, commentId, text, author: 'agent' });
-    if (review.versions[commentId] === batch.versions[commentId]) {
-      changeThread(review, commentId, { type: 'answer' });
+  for (const reply of replies) {
+    review.replies.push({ id: newId(), batchId: batch.id, revisionId: revision.id, ...reply, author: 'agent' });
+    if (review.versions[reply.commentId] === batch.versions[reply.commentId]) {
+      changeThread(review, reply.commentId, { type: 'answer' });
     }
   }
-  batch.submission = { revisionId: revision.id, replies };
+  batch.submission = { revisionId: revision.id, replies, ...(summary === null ? {} : { summary }) };
   review.revisions.push(revision);
 }

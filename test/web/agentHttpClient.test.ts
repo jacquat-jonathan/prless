@@ -11,7 +11,8 @@ const revision = randomUUID();
 const id = randomUUID();
 const query = { mode: 'branch', base: 'feature/work' } as const;
 const location = '/api/repos/a%20b';
-const queryString = `?mode=branch&base=feature%2Fwork&review=${review}`;
+// The review's own target decides the range: the page's query never reaches the URL.
+const queryString = `?review=${review}`;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -20,11 +21,13 @@ afterEach(() => {
 
 it('decodes each review endpoint and uses the same authenticated context for all requests', async () => {
   const state = {
-    id: review, repoId: 'repo', closed: false, activeBatchId: batch,
+    id: review, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: batch,
     revisions: [{ id: revision, branch: 'main', capturedAt: '2026-01-01' }],
-    replies: [{ id, commentId: id, batchId: batch, revisionId: revision, text: 'Fixed', author: 'agent' }],
+    replies: [{ id, commentId: id, batchId: batch, revisionId: revision, text: 'Fixed', author: 'agent', outcome: 'fixed' }],
+    rounds: [{ batchId: batch, number: 1, sentRevisionId: revision, submittedRevisionId: revision, summary: 'Fixed it.' }],
   };
   const diff = { branch: 'main', files: [], comments: [], viewed: {} };
+  const closure = { by: 'reviewer', verdict: 'approved-commit', note: 'Squash first', at: '2026-01-01T00:00:00.000Z' };
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(state))
     .mockResolvedValueOnce(Response.json(diff))
@@ -33,7 +36,8 @@ it('decodes each review endpoint and uses the same authenticated context for all
     .mockResolvedValueOnce(Response.json({ ok: true }))
     .mockResolvedValueOnce(Response.json({ ok: true }))
     .mockResolvedValueOnce(Response.json({ ok: true }))
-    .mockResolvedValueOnce(Response.json({ closed: true }));
+    .mockResolvedValueOnce(Response.json({ closed: true, closure }))
+    .mockResolvedValueOnce(Response.json({ target: query }));
   vi.stubGlobal('fetch', fetch);
   const agent = createAgentClient(review, 'token', base);
   await expect(agent.inspect()).resolves.toEqual(state);
@@ -43,7 +47,8 @@ it('decodes each review endpoint and uses the same authenticated context for all
   await expect(agent.client.changeCommentStatus('a b', query, [id], 'resolve')).resolves.toEqual({ ok: true });
   await expect(agent.client.changeCommentStatus('a b', query, [id], 'reopen')).resolves.toEqual({ ok: true });
   await expect(agent.client.setViewed('a b', query, 'file', null)).resolves.toEqual({ ok: true });
-  await expect(agent.close()).resolves.toEqual({ closed: true });
+  await expect(agent.close({ verdict: 'approved-commit', note: 'Squash first' })).resolves.toEqual({ closed: true, closure });
+  await expect(agent.setTarget(query)).resolves.toEqual({ target: query });
   expect(fetch.mock.calls.map(([url, init]) => [url, init.method, init.body])).toEqual([
     [`/api/agent/reviews/${review}`, 'GET', undefined],
     [`${location}/diff${queryString}`, 'GET', undefined],
@@ -52,22 +57,24 @@ it('decodes each review endpoint and uses the same authenticated context for all
     [`${location}/comments/status${queryString}`, 'POST', JSON.stringify({ ids: [id], status: 'resolved' })],
     [`${location}/comments/status${queryString}`, 'POST', JSON.stringify({ ids: [id], status: 'open' })],
     [`${location}/viewed${queryString}`, 'POST', '{"path":"file","hash":null}'],
-    [`/api/agent/reviews/${review}/close`, 'POST', '{}'],
+    [`/api/agent/reviews/${review}/close`, 'POST', '{"verdict":"approved-commit","note":"Squash first"}'],
+    [`/api/agent/reviews/${review}/target`, 'POST', JSON.stringify(query)],
   ]);
   expect(fetch.mock.calls.every(([, { headers }]) => headers.authorization === 'Bearer token')).toBe(true);
   await expect(agent.client.changeCommentStatus('a b', query, [id], 'confirmCopy')).rejects.toThrow('Send feedback');
-  expect(fetch).toHaveBeenCalledTimes(8);
+  expect(fetch).toHaveBeenCalledTimes(9);
 });
 
 it('rejects wrong-review, malformed and structured error responses', async () => {
-  const wrongReview = { id: randomUUID(), repoId: 'repo', closed: false, activeBatchId: null, revisions: [], replies: [] };
+  const wrongReview = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
   vi.stubGlobal('fetch', vi.fn()
     .mockResolvedValueOnce(Response.json(wrongReview))
-    .mockResolvedValueOnce(Response.json({ closed: false }))
+    .mockResolvedValueOnce(Response.json({ closed: true }))
     .mockResolvedValueOnce(Response.json({ batchId: 'bad', revisionId: revision }))
+    .mockResolvedValueOnce(Response.json({ target: { mode: 'branch' } }))
     .mockResolvedValueOnce(Response.json({ error: 'Wrong token', code: 'agent_review_forbidden' }, { status: 403 })));
   const agent = createAgentClient(review, 'token', base);
-  for (const action of [agent.inspect, agent.close, () => agent.send([id])]) {
+  for (const action of [agent.inspect, () => agent.close({ verdict: 'approved' }), () => agent.send([id]), () => agent.setTarget(query)]) {
     await expect(action()).rejects.toThrow('invalid response');
   }
   // A refused reviewer token from inspect carries the way to a fresh link instead of the server's message.

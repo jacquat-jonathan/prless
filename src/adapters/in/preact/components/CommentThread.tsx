@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { changesCommentStatus } from '../../../../domain/comment';
-import type { Comment } from '../../../../domain/types';
+import type { Comment, ReplyOutcome } from '../../../../domain/types';
 import { useReview } from '../review-context';
 import { CommentBox } from './CommentBox';
 import { Markdown } from './Markdown';
@@ -17,8 +17,18 @@ export function commentPlace(c: Comment): string {
   return c.scope === 'overall' ? 'General' : '';
 }
 
+/** The badge on each agent answer that says what the agent did. */
+const OUTCOME_LABELS: Record<ReplyOutcome, string> = { fixed: 'Fixed', 'wont-fix': "Won't fix", question: 'Question' };
+/** An answered thread's badge, from the outcome of its latest agent answer; a plain answer stays "answered". */
+const ANSWERED_BADGES: Record<ReplyOutcome, { class: string; label: string }> = {
+  fixed: { class: 'badge', label: 'fixed' },
+  'wont-fix': { class: 'badge warn', label: "won't fix" },
+  question: { class: 'badge attention', label: 'needs your reply' },
+};
+
 function ReplyBox(props: {
   value: string;
+  placeholder: string;
   onChange: (text: string) => void;
   onSubmit: (text: string) => void;
 }) {
@@ -31,7 +41,7 @@ function ReplyBox(props: {
       <textarea
         rows={2}
         value={props.value}
-        placeholder="Write a reply… Cmd+Enter to send."
+        placeholder={props.placeholder}
         onInput={(e) => props.onChange((e.target as HTMLTextAreaElement).value)}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') submit();
@@ -52,6 +62,8 @@ function CommentItem({ c, nested, children }: { c: Comment; nested: boolean; chi
   const replyKey = `reply:${c.id}`;
   const replying = ctx.textDrafts[replyKey];
   const agentReplies = ctx.replies?.filter((reply) => reply.commentId === c.id) ?? [];
+  const latestOutcome = agentReplies.at(-1)?.outcome;
+  const answeredBadge = latestOutcome ? ANSWERED_BADGES[latestOutcome] : { class: 'badge', label: 'answered' };
   const collapsed = !nested && c.status === 'resolved' && !expanded && !editing && !replying;
   const showInlineReply = !editing && !nested && !collapsed && (c.status === 'answered' || agentReplies.length > 0);
   const where = commentPlace(c);
@@ -80,7 +92,7 @@ function CommentItem({ c, nested, children }: { c: Comment; nested: boolean; chi
         )}
         {where && <span class="where">{where}</span>}
         {c.status === 'sent' && <span class="badge">sent</span>}
-        {c.status === 'answered' && <span class="badge">answered</span>}
+        {c.status === 'answered' && <span class={answeredBadge.class}>{answeredBadge.label}</span>}
         {c.status === 'resolved' && <span class="badge">resolved</span>}
         {c.outdated && <span class="badge warn">outdated</span>}
         <span class="spacer" />
@@ -107,12 +119,17 @@ function CommentItem({ c, nested, children }: { c: Comment; nested: boolean; chi
         </div>
       )}
       {agentReplies.map((reply) => (
-        <div class="agent-reply" key={reply.id}><span class="author-label agent-label">Agent</span><Markdown class="text md" text={reply.text} /></div>
+        <div class="agent-reply" key={reply.id}>
+          <span class="author-label agent-label">Agent</span>
+          {reply.outcome && <span class={`badge outcome-${reply.outcome}`}>{OUTCOME_LABELS[reply.outcome]}</span>}
+          <Markdown class="text md" text={reply.text} />
+        </div>
       ))}
       {children}
       {showInlineReply ? (
         <ReplyBox
           value={replying?.text ?? ''}
+          placeholder={latestOutcome === 'question' ? "Answer the agent's question… Cmd+Enter to send." : 'Write a reply… Cmd+Enter to send.'}
           onChange={(text) => {
             if (text.length === 0) ctx.cancelTextDraft(replyKey);
             else ctx.setTextDraft(replyKey, text);

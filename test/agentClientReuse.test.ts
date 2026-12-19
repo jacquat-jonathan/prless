@@ -56,7 +56,7 @@ function reviewer(url: string) {
     token,
     inspect: () => call(`/api/agent/reviews/${reviewId}`),
     comment: (text: string) => call(`/api/repos/${repoId}/comments?review=${reviewId}`, { scope: 'overall', text }),
-    close: () => call(`/api/agent/reviews/${reviewId}/close`, {}),
+    close: () => call(`/api/agent/reviews/${reviewId}/close`, { verdict: 'dismissed' }),
   };
 }
 
@@ -72,6 +72,7 @@ it('reuses the open review of a checkout, minting and opening a fresh link while
   await rememberDaemon();
   expect(first).toEqual({
     reviewId: expect.any(String), url: expect.any(String), reused: false, activeBatchId: null, browser: { status: 'opened' },
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
   expect(openBrowser).toHaveBeenCalledExactlyOnceWith(first.url);
   const binding = JSON.parse(await readFile(join(dataDir, 'agent-bindings', `${first.reviewId}.json`), 'utf8')) as Record<string, unknown>;
@@ -83,6 +84,7 @@ it('reuses the open review of a checkout, minting and opening a fresh link while
   const second = await agent.join(repo.dir);
   expect(second).toEqual({
     reviewId: first.reviewId, url: expect.any(String), reused: true, activeBatchId: null, browser: { status: 'opened' },
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
   expect(second.url).not.toBe(first.url);
   expect(openBrowser).toHaveBeenLastCalledWith(second.url);
@@ -104,6 +106,7 @@ it('does not mint a link or open the browser when a reviewer tab is connected', 
   expect(await agent.join(repo.dir)).toEqual({
     reviewId: first.reviewId, url: null, reused: true, activeBatchId: null,
     browser: { status: 'skipped', reason: 'reviewer-connected' },
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
   expect(openBrowser).not.toHaveBeenCalled();
   expect(await storedDigests(first.reviewId)).toBe(digests);
@@ -253,7 +256,7 @@ it('refuses a server that speaks an older protocol and starts its own', async ()
   const server = createServer((request, response) => {
     if (request.url !== '/api/agent/health') joins++;
     response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ protocol: 1, pid: process.pid }));
+    response.end(JSON.stringify({ protocol: 2, pid: process.pid }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -276,4 +279,44 @@ it('refuses a server that speaks an older protocol and starts its own', async ()
     }
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it('starts a branch review, and on reuse reports the review target and whether it differs from the one asked for', async () => {
+  const repo = await makeTmpRepo({ 'a.txt': 'before\n' });
+  await repo.git('checkout', '-q', '-b', 'feature');
+  await repo.write('b.txt', 'feature\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-q', '-m', 'feature');
+  const agent = client();
+  const branch = { mode: 'branch', base: 'main' } as const;
+  const first = await agent.join(repo.dir, { open: false, target: { mode: 'branch', base: ' main' } });
+  await rememberDaemon();
+  expect(first).toMatchObject({ reused: false, target: branch, targetMismatch: false, branch: 'feature' });
+  const paths = async () => {
+    const page = new URL(first.url!);
+    const token = new URLSearchParams(page.hash.slice(1)).get('reviewer');
+    const diff = await fetch(`${page.origin}/api/repos/${page.searchParams.get('repo')}/diff?review=${first.reviewId}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return ((await diff.json()) as { files: { path: string }[] }).files.map(file => file.path);
+  };
+  expect(await paths()).toEqual(['b.txt']);
+
+  expect(await agent.join(repo.dir, { open: false })).toMatchObject({
+    reviewId: first.reviewId, reused: true, target: branch, targetMismatch: false, branch: 'feature',
+  });
+  expect(await agent.join(repo.dir, { open: false, target: { mode: 'branch', base: 'main' } })).toMatchObject({
+    reviewId: first.reviewId, reused: true, target: branch, targetMismatch: false,
+  });
+  expect(await agent.join(repo.dir, { open: false, target: { mode: 'uncommitted' } })).toMatchObject({
+    reviewId: first.reviewId, reused: true, target: branch, targetMismatch: true,
+  });
+  expect(await agent.join(repo.dir, { open: false, target: { mode: 'branch', base: 'main', head: 'feature' } })).toMatchObject({
+    reviewId: first.reviewId, reused: true, target: branch, targetMismatch: true,
+  });
+  const fresh = await agent.join(repo.dir, { open: false, forceNew: true, target: { mode: 'uncommitted' } });
+  expect(fresh).toMatchObject({ reused: false, target: { mode: 'uncommitted' }, targetMismatch: false });
+  expect(fresh.reviewId).not.toBe(first.reviewId);
+  await expect(agent.join(repo.dir, { open: false, forceNew: true, target: { mode: 'branch', base: '-x' } }))
+    .rejects.toThrow('base must not start with "-"');
 });

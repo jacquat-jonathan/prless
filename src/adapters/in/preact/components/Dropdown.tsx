@@ -30,6 +30,9 @@ export function Dropdown(props: {
   onChange: (value: string) => void;
   footerAction?: { label: string; onClick: () => void };
   triggerRef?: { current: HTMLButtonElement | null };
+  disabled?: boolean;
+  /** The trigger's tooltip, such as why it is disabled. */
+  title?: string;
 }) {
   const { label, value, placeholder = 'Select…', groups, searchable = false, searchPlaceholder = 'Search…', onChange, footerAction } = props;
   const [open, setOpen] = useState(false);
@@ -60,6 +63,7 @@ export function Dropdown(props: {
 
   // Reset the search only when the menu opens: options that change while it is open (a refresh) keep what was typed.
   const openMenu = () => {
+    if (props.disabled) return;
     setQuery('');
     const idx = allOptions.findIndex((o) => o.value === value);
     setActiveIndex(idx >= 0 ? idx : 0);
@@ -123,6 +127,8 @@ export function Dropdown(props: {
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-controls={open ? listId : undefined}
+        disabled={props.disabled}
+        title={props.title}
         onClick={() => (open ? setOpen(false) : openMenu())}
       >
         <span class="dropdown-value">{selected?.label ?? (value || placeholder)}</span>

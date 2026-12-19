@@ -4,9 +4,12 @@ import { CommentBox } from './components/CommentBox';
 import { CompareBar, RepoPicker } from './components/Toolbar';
 import { StackBar } from './components/StackBar';
 import { CommentThread } from './components/CommentThread';
+import { AgentRounds } from './components/AgentRounds';
 import { DiffView } from './components/DiffView';
 import { PromptDialog } from './components/PromptDialog';
 import { SendBatchDialog } from './components/SendBatchDialog';
+import { CloseReviewDialog } from './components/CloseReviewDialog';
+import { ClosureNote } from './components/ClosureNote';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { buildCommands, keyLabel, paletteItems, useShortcuts } from './commands';
@@ -17,7 +20,16 @@ import { promptOptions, recordRecentBase, useSettings, type Layout, type Setting
 import { ReviewContext, type ReviewCtx } from './review-context';
 import { missingReviewerToken, type Session } from '../../../application/session';
 import { reviewViewModel } from './view-model';
-import type { AgentReview } from '../../../domain/agent-review';
+import type { AgentReview, Closure } from '../../../domain/agent-review';
+
+/** The status dot's label for a closed agent review. */
+function closedLabel(closure: Closure | null): string {
+  if (closure?.by === 'agent') return 'Agent review · closed by the agent';
+  if (closure?.verdict === 'approved') return 'Agent review · approved';
+  if (closure?.verdict === 'approved-commit') return 'Agent review · approved, commit requested';
+  if (closure?.verdict === 'dismissed') return 'Agent review · closed without approval';
+  return 'Agent review · closed';
+}
 
 const shallowEqual = (a: unknown[], b: unknown[]) =>
   a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
@@ -85,6 +97,7 @@ function ReviewBody({ session, locked, showResolved, onShowResolved, settings, o
         {/* A closed review is read-only; its filters in the sidebar keep working. */}
         <fieldset class="content-lock" disabled={locked}>
         <main class="content">
+          {agent && <AgentRounds rounds={agent.rounds} replies={agent.replies} />}
           {textDrafts.overall && (
             <CommentBox
               key={`${repoId}:${query.mode}:${query.base ?? ''}:${data?.branch ?? ''}`}
@@ -125,7 +138,7 @@ export function App({ session }: { session: Session }) {
   const baseTrigger = useRef<HTMLButtonElement>(null);
   const { layout } = settings;
   const setLayout = (l: Layout) => updateSettings({ layout: l });
-  const [dialog, setDialog] = useState<'prompt' | 'send-batch' | 'settings' | 'shortcuts' | 'palette' | null>(null);
+  const [dialog, setDialog] = useState<'prompt' | 'send-batch' | 'close-review' | 'settings' | 'shortcuts' | 'palette' | null>(null);
   const [showResolved, setShowResolved] = useState(true);
   useEffect(() => {
     const off = session.subscribeSelector(
@@ -165,8 +178,14 @@ export function App({ session }: { session: Session }) {
     if (next.mode === 'branch' && next.base) {
       updateSettings({ recentBases: recordRecentBase(settings.recentBases, next.base) });
     }
-    if (repoId) session.activate(repoId, next);
+    void session.changeTarget(next);
   };
+  // In an agent review the range is the review's: it holds while the agent works on a batch and once the review is closed.
+  const targetLocked = agentMode && (!agent || agent.closed || !!agent.activeBatchId || agentBusy);
+  const lockedReason = !targetLocked ? undefined
+    : agent?.closed ? 'This review is closed.'
+      : agent?.activeBatchId ? 'The agent is working on a batch; the compared range can change once it answers.'
+        : 'The review is not ready.';
   const triggerSendToAgent = () => {
     if (settings.confirmSendToAgent) setDialog('send-batch');
     else void session.sendToAgent(open.map((c) => c.id));
@@ -185,7 +204,7 @@ export function App({ session }: { session: Session }) {
     openPalette: () => setDialog('palette'),
     toggleLayout: () => setLayout(layout === 'split' ? 'unified' : 'split'),
     toggleSidebar: () => updateSettings({ sidebarCollapsed: !settings.sidebarCollapsed }),
-    pickBase: !agentMode && query.mode === 'branch' ? () => baseTrigger.current?.click() : null,
+    pickBase: !targetLocked && query.mode === 'branch' ? () => baseTrigger.current?.click() : null,
     refresh: () => void session.refresh(),
   });
   const currentRepo = repos.find((r) => r.id === repoId);
@@ -194,7 +213,7 @@ export function App({ session }: { session: Session }) {
   }, [currentRepo]);
   useShortcuts(commands);
   if (bindingMissing) return <div class="banner">{missingReviewerToken(reviewId ?? '')}</div>;
-  const agentStatusLabel = agent?.closed ? 'Agent review · closed' : agent?.agentConnected ? 'Agent connected' : 'No agent connected';
+  const agentStatusLabel = agent?.closed ? closedLabel(agent.closure) : agent?.agentConnected ? 'Agent connected' : 'No agent connected';
   const agentStatusKind = agent?.closed ? 'closed' : agent?.agentConnected ? 'connected' : 'disconnected';
   return (
     <div class="app">
@@ -236,7 +255,7 @@ export function App({ session }: { session: Session }) {
           </button>
           {agentMode ? (
             <>
-              <button disabled={!agent || agent.closed || agentBusy} onClick={() => void session.closeAgentReview()}>Close review</button>
+              <button disabled={!agent || agent.closed || agentBusy} onClick={() => setDialog('close-review')}>Close review</button>
               <button class={`primary with-count${agent?.activeBatchId ? ' agent-waiting' : ''}`} title="Send to agent (s)" aria-label={`Send to agent (${open.length})`} disabled={!agent || agent.closed || !!agent.activeBatchId || agentBusy || open.length === 0} onClick={triggerSendToAgent}>
                 {agent?.activeBatchId ? (
                   <><span class="spinner" aria-hidden="true" /> Waiting for agent…</>
@@ -260,6 +279,8 @@ export function App({ session }: { session: Session }) {
             baseTriggerRef={baseTrigger}
             onQuery={setQuery}
             onRefresh={() => void session.refresh()}
+            disabled={targetLocked}
+            lockedReason={lockedReason}
           />
           <span class="spacer" />
           <div class="seg" role="group" aria-label="Layout">
@@ -273,9 +294,10 @@ export function App({ session }: { session: Session }) {
         </div>
       </header>
       {branches?.stack && branches.stack.length >= 2 && (
-        <StackBar layers={branches.stack} defaultBase={branches.defaultBase} query={query} onQuery={setQuery} />
+        <StackBar layers={branches.stack} defaultBase={branches.defaultBase} query={query} onQuery={setQuery} disabled={targetLocked} lockedReason={lockedReason} />
       )}
       {agentError && <div class="banner" role="alert">{agentError}</div>}
+      {agent?.closed && agent.closure && <ClosureNote closure={agent.closure} />}
       {(error || vm.copyPending) && (
         <div class="banner">
           {error ?? 'Prompt copied. Confirmation is pending.'}{' '}
@@ -289,7 +311,17 @@ export function App({ session }: { session: Session }) {
         <PromptDialog text={preview} count={open.length} onCopy={copyPrompt} onClose={() => setDialog(null)} onEditTemplate={() => setDialog('settings')} />
       )}
       {dialog === 'send-batch' && (
-        <SendBatchDialog comments={open} busy={agentBusy} onSend={(ids) => session.sendToAgent(ids)} onClose={() => setDialog(null)} />
+        // A send that settles late closes its own dialog only, never one opened since.
+        <SendBatchDialog comments={open} busy={agentBusy} onSend={(ids) => session.sendToAgent(ids)} onClose={() => setDialog((d) => (d === 'send-batch' ? null : d))} />
+      )}
+      {dialog === 'close-review' && (
+        <CloseReviewDialog
+          activeBatch={!!agent?.activeBatchId}
+          openComments={open.length}
+          busy={agentBusy}
+          onCloseReview={(verdict, note) => session.closeAgentReview(verdict, note)}
+          onClose={() => setDialog((d) => (d === 'close-review' ? null : d))}
+        />
       )}
       {dialog === 'palette' && (
         <CommandPalette

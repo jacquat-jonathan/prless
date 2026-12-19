@@ -21,7 +21,14 @@ it.each([
   [['--agent', 'open'], 'Usage: prless --agent open [options] <review-id>', '--no-open'],
   [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'superseded'],
   [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'Ctrl-C'],
-  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '{ commentId, text }'],
+  [['--agent'], 'Usage: prless --agent [options] [command]', 'close'],
+  [['--agent'], 'Usage: prless --agent [options] [command]', 'verdict'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '{ commentId, text, outcome? }'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '"summary"'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', 'fixed, wont-fix or question'],
+  [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'verdict'],
+  [['--agent', 'close'], 'Usage: prless --agent close [options] <review-id>', '--note <text>'],
+  [['--agent', 'close'], 'Usage: prless --agent close [options] <review-id>', 'never approves'],
 ] as const)('prints help for %j without starting a server or reading Git', async (args, usage, text) => {
   const cwd = await mkdtemp(join(tmpdir(), 'reviewer-agent-help-'));
   try {
@@ -75,6 +82,7 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(otherReview.reviewId).not.toBe(joined.reviewId);
     expect(joined).toEqual({
       kind: 'joined', reviewId: expect.any(String), reused: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
+      target: { mode: 'uncommitted' }, targetMismatch: false,
     });
     const { reviewId } = joined as { reviewId: string };
     const url = new URL(result.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
@@ -149,9 +157,9 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(JSON.parse((await run('submit', reviewId, '--batch', nextBatch.batchId, '--replies', repliesFile)).stdout))
       .toMatchObject({ kind: 'submitted', reviewId, batchId: nextBatch.batchId });
     const lastWait = start('wait', reviewId);
-    await http(`${protocol}/close`, {});
+    await http(`${protocol}/close`, { verdict: 'dismissed' });
     expect((await lastWait.exited)[0]).toBe(0);
-    expect(JSON.parse(lastWait.output.stdout)).toEqual({ kind: 'closed', reviewId });
+    expect(JSON.parse(lastWait.output.stdout)).toEqual({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'dismissed', note: null });
     expect((await fetch(url.origin)).ok).toBe(true);
   } finally {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
@@ -175,11 +183,12 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     daemon = (JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { pid: number }).pid;
     const { reviewId } = JSON.parse(first.stdout) as { reviewId: string };
     expect(first.stdout).not.toContain('http');
-    expect(first.stderr).toMatch(new RegExp(`^Review ${reviewId} \\(new\\): http://127\\.0\\.0\\.1:\\d+/\\S+#reviewer=\\S+\\nBrowser not opened \\(disabled\\)\\. Open the URL above\\.\\n$`));
+    expect(first.stderr).toMatch(new RegExp(`^Review ${reviewId} \\(new\\): http://127\\.0\\.0\\.1:\\d+/\\S+#reviewer=\\S+\\nBrowser not opened \\(disabled\\)\\. Open the URL above\\.\\nComparing uncommitted changes\\.\\n$`));
 
     const again = await run('join');
     expect(JSON.parse(again.stdout)).toEqual({
       kind: 'joined', reviewId, reused: true, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
+      target: { mode: 'uncommitted' }, targetMismatch: false,
     });
     const url = again.stderr.match(/https?:\/\/\S+/)?.[0] ?? '';
     expect(again.stderr).toContain(`Review ${reviewId} (reused): `);
@@ -189,7 +198,7 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     expect((await fetch(new URL(`/api/agent/reviews/${reviewId}`, url), { headers: { authorization: `Bearer ${token}` } })).ok).toBe(true);
     const connected = await run('join');
     expect(JSON.parse(connected.stdout)).toMatchObject({ reviewId, reused: true, browser: { status: 'skipped', reason: 'reviewer-connected' } });
-    expect(connected.stderr).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}\n`);
+    expect(connected.stderr).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}\nComparing uncommitted changes.\n`);
 
     const fresh = JSON.parse((await run('join', '.', '--new', '--no-open')).stdout) as { reviewId: string; reused: boolean };
     expect(fresh.reused).toBe(false);
@@ -212,3 +221,73 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+it('runs a branch round with outcomes and a summary through the real CLI, then the agent closes it', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-round-cli-'));
+  const repo = await makeTmpRepo({ 'example.txt': 'base\n' });
+  await repo.git('checkout', '-q', '-b', 'feature');
+  await repo.write('helper.txt', 'old name\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-q', '-m', 'feature');
+  const env = { ...process.env, PRLESS_DATA_DIR: dataDir, PRLESS_NO_OPEN: '1' };
+  const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo.dir, env, timeout: 12_000 });
+  let daemon: number | undefined;
+  try {
+    const joined = await run('join', '.', '--base', 'main');
+    daemon = (JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { pid: number }).pid;
+    const { reviewId, target } = JSON.parse(joined.stdout) as { reviewId: string; target: unknown };
+    expect(target).toEqual({ mode: 'branch', base: 'main' });
+    const url = new URL(joined.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
+    const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+    async function http(path: string, body?: unknown) {
+      const response = await fetch(url.origin + path, body === undefined
+        ? { headers: { authorization: `Bearer ${reviewer}` } }
+        : { method: 'POST', headers: { authorization: `Bearer ${reviewer}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const value = await response.json();
+      expect(response.ok, JSON.stringify(value)).toBe(true);
+      return value;
+    }
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    const comments = `/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`;
+    const rename = await http(comments, { scope: 'overall', text: 'Rename the helper' });
+    const ask = await http(comments, { scope: 'overall', text: 'Why a text file?' });
+    await http(`${protocol}/send`, { ids: [rename.id, ask.id] });
+    const batch = JSON.parse((await run('wait', reviewId)).stdout) as { batchId: string };
+
+    await repo.write('helper.txt', 'new name\n');
+    await repo.git('commit', '-q', '-am', 'Rename the helper');
+    const replies = join(dataDir, 'replies.json');
+    await writeFile(replies, JSON.stringify({
+      replies: [
+        { commentId: rename.id, text: 'Renamed', outcome: 'fixed' },
+        { commentId: ask.id, text: 'Should it be JSON?', outcome: 'question' },
+      ],
+      summary: 'Renamed the helper and committed it.',
+    }));
+    const submitted = await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
+    expect(JSON.parse(submitted.stdout)).toMatchObject({ kind: 'submitted', reviewId, batchId: batch.batchId });
+    expect(JSON.parse(submitted.stdout)).not.toHaveProperty('warning');
+
+    const inspected = await http(protocol);
+    expect(Object.fromEntries(inspected.replies.map((reply: { commentId: string; outcome: string }) => [reply.commentId, reply.outcome])))
+      .toEqual({ [rename.id]: 'fixed', [ask.id]: 'question' });
+    expect(inspected.rounds).toEqual([expect.objectContaining({ number: 1, summary: 'Renamed the helper and committed it.' })]);
+    const diff = await http(`/api/repos/${url.searchParams.get('repo')}/diff?review=${reviewId}`);
+    expect(diff.files[0].hunks[0].lines.at(-1).text).toBe('new name');
+
+    const closed = await run('close', reviewId, '--note', 'The user asked me to stop.');
+    expect(JSON.parse(closed.stdout)).toEqual({ kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.' });
+    expect(closed.stderr).toBe(`Review ${reviewId} closed.\n`);
+    const waited = await run('wait', reviewId);
+    expect(JSON.parse(waited.stdout)).toEqual({ kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.' });
+    expect(waited.stderr).toBe('The agent closed the review.\n');
+    expect((await http(protocol)).closure).toMatchObject({ by: 'agent', verdict: null });
+    await expect(run('close', reviewId, '--verdict', 'approved')).rejects.toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining("unknown option '--verdict'") });
+  } finally {
+    if (daemon) {
+      process.kill(daemon, 'SIGTERM');
+      await vi.waitFor(async () => expect(await readdir(dataDir)).not.toContain('server.json'), { timeout: 3_000 });
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -43,5 +43,6 @@ export function createBrowserSession() {
   const capability = token ?? stored;
   if (!capability) return createSession(base, { bindingMissing: true, reviewId });
   const agent = createAgentClient(reviewId, capability, base);
-  return createSession(agent.client, { agent, reviewId, preferred, query: { mode: 'uncommitted' } });
+  // The review's target decides the range, so the session reads it from the review rather than from a query.
+  return createSession(agent.client, { agent, reviewId, preferred });
 }

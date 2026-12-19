@@ -154,3 +154,58 @@ it('collapses resolved root comments and lets the reviewer expand and collapse t
   fireEvent.click(screen.getByTitle('Collapse resolved comment'));
   expect(screen.queryByText('You')).toBeNull();
 });
+
+it('shows what the agent did about each thread, and asks for a reply to a question', () => {
+  const answered = (id: string): Comment => ({ id, scope: 'overall', text: `Thread ${id}`, status: 'answered', outdated: false, createdAt: '2026-01-01' });
+  const reply = (commentId: string, text: string, outcome?: 'fixed' | 'wont-fix' | 'question') => ({
+    id: `${commentId}-${text}`, commentId, batchId: 'batch', revisionId: 'revision', author: 'agent' as const, text, ...(outcome ? { outcome } : {}),
+  });
+  const comments = ['fixed', 'kept', 'asked', 'plain', 'later'].map(answered);
+  const context: ReviewCtx = {
+    comments,
+    replies: [
+      reply('fixed', 'Renamed', 'fixed'), reply('kept', 'On purpose', 'wont-fix'), reply('asked', 'Which name?', 'question'),
+      reply('plain', 'It is the API'), reply('later', 'Which one?', 'question'), reply('later', 'Done now', 'fixed'),
+    ],
+    draft: null, textDrafts: {}, openTextDraft() {}, setTextDraft() {}, cancelTextDraft() {},
+    beginDraft() {}, setDraftText() {}, cancelDraft() {}, async submitDraft() { return true; },
+    async addFileComment() { return true; }, async editComment() { return true; }, async replyTo() { return true; },
+    async deleteComment() { return true; }, async changeStatus() { return true; },
+  };
+  const view = render(<ReviewContext.Provider value={context}><CommentThread comments={comments} /></ReviewContext.Provider>);
+  const thread = (id: string) => [...view.container.querySelectorAll('.comment')].find((el) => el.textContent?.includes(`Thread ${id}`))!;
+  const status = (id: string) => thread(id).querySelector('.meta .badge');
+  const badges = (id: string) => [...thread(id).querySelectorAll('.agent-reply .badge')].map((el) => [el.className, el.textContent]);
+
+  expect([status('fixed')?.className, status('fixed')?.textContent]).toEqual(['badge', 'fixed']);
+  expect([status('kept')?.className, status('kept')?.textContent]).toEqual(['badge warn', "won't fix"]);
+  expect([status('asked')?.className, status('asked')?.textContent]).toEqual(['badge attention', 'needs your reply']);
+  expect([status('plain')?.className, status('plain')?.textContent]).toEqual(['badge', 'answered']);
+  // The latest answer decides the thread's state.
+  expect(status('later')?.textContent).toBe('fixed');
+
+  expect(badges('fixed')).toEqual([['badge outcome-fixed', 'Fixed']]);
+  expect(badges('kept')).toEqual([['badge outcome-wont-fix', "Won't fix"]]);
+  expect(badges('asked')).toEqual([['badge outcome-question', 'Question']]);
+  expect(badges('plain')).toEqual([]);
+  expect(badges('later')).toEqual([['badge outcome-question', 'Question'], ['badge outcome-fixed', 'Fixed']]);
+
+  const placeholder = (id: string) => thread(id).querySelector('textarea')?.getAttribute('placeholder');
+  expect(placeholder('asked')).toBe("Answer the agent's question… Cmd+Enter to send.");
+  expect(placeholder('plain')).toBe('Write a reply… Cmd+Enter to send.');
+  expect(placeholder('later')).toBe('Write a reply… Cmd+Enter to send.');
+});
+
+it('renders agent text as elements only, so markup in a reply cannot inject HTML', () => {
+  const answered: Comment = { id: 'a', scope: 'overall', text: 'Thread', status: 'answered', outdated: false, createdAt: '2026-01-01' };
+  const context = {
+    comments: [answered], textDrafts: {},
+    replies: [{ id: 'r', commentId: 'a', batchId: 'b', revisionId: 'v', author: 'agent', outcome: 'fixed', text: '<img src=x onerror="alert(1)"><script>alert(2)</script> **ok**' }],
+    setTextDraft() {}, cancelTextDraft() {},
+  } as unknown as ReviewCtx;
+  const view = render(<ReviewContext.Provider value={context}><CommentThread comments={[answered]} /></ReviewContext.Provider>);
+  const text = view.container.querySelector('.agent-reply .text')!;
+  expect(text.querySelector('img, script')).toBeNull();
+  expect(text.querySelector('strong')?.textContent).toBe('ok');
+  expect(text.textContent).toContain('<script>alert(2)</script>');
+});

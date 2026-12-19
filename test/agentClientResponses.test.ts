@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -16,6 +16,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
   const id = randomUUID();
   const batch = randomUUID();
   const token = 'a'.repeat(43);
+  const joinTarget = { target: { mode: 'uncommitted' }, branch: 'main' };
   let result: unknown;
   let error = false;
   let calls = 0;
@@ -23,7 +24,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
     if (request.url !== '/api/agent/health') calls++;
     if (request.url === '/api/agent/health') {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify({ protocol: 2, pid: process.pid }));
+      response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
     } else if (error) {
       response.writeHead(502);
       response.end('gateway unavailable');
@@ -38,19 +39,20 @@ it('refuses wrong-review response identities before writing bindings or feedback
   try {
     await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
     const client = createAgentClient(directory, deps);
-    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}`, repoId: 'repo', repoPath: '/repo' };
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}`, repoId: 'repo', repoPath: '/repo', ...joinTarget };
     await expect(client.join('/repo')).rejects.toThrow('invalid review URL');
     expect(await readdir(directory)).toEqual(['server.json']);
-    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo' };
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', ...joinTarget };
     await expect(client.join('/repo')).resolves.toEqual({
       reviewId: id, url: `${origin}/?review=${id}`, reused: false, activeBatchId: null, browser: { status: 'opened' },
+      target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
     });
 
     // The binding now exists: status and link answers are checked as strictly.
     const status = {
       reviewId: randomUUID(), repoId: 'repo', repoPath: '/repo', branch: 'main', createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z', closed: false, activeBatchId: null, batchDelivered: false,
-      rounds: 0, openComments: 0, reviewerConnected: false,
+      rounds: 0, openComments: 0, reviewerConnected: false, target: { mode: 'uncommitted' },
     };
     result = status;
     await expect(client.list({ all: true })).rejects.toThrow('different review');
@@ -66,8 +68,8 @@ it('refuses wrong-review response identities before writing bindings or feedback
     const link = `${origin}/?review=${id}`;
     result = { reviewId: id, url: link };
     await expect(client.reopen(id, { open: false })).resolves.toEqual({ reviewId: id, url: link, browser: { status: 'skipped', reason: 'disabled' } });
-    for (const missing of ['repoId', 'repoPath']) {
-      result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', [missing]: '' };
+    for (const missing of ['repoId', 'repoPath', 'branch']) {
+      result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', ...joinTarget, [missing]: '' };
       await expect(client.join('/repo')).rejects.toThrow('invalid agent response');
     }
 
@@ -95,6 +97,90 @@ it('refuses wrong-review response identities before writing bindings or feedback
     await expect(client.submit(id, batch, [])).rejects.toThrow('different review or batch');
     error = true;
     await expect(client.submit(id, batch, [])).rejects.toThrow('HTTP 502');
+  } finally {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('sends the replies with their outcomes and the summary, and passes the warning back', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-submit-'));
+  const id = randomUUID();
+  const batch = randomUUID();
+  const bodies: unknown[] = [];
+  const answer = { kind: 'submitted', reviewId: id, batchId: batch, revisionId: randomUUID(), warning: 'HEAD moved' };
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/api/agent/health') {
+      response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
+      return;
+    }
+    let raw = '';
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      bodies.push(JSON.parse(raw));
+      response.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
+    await mkdir(join(directory, 'agent-bindings'));
+    await writeFile(join(directory, 'agent-bindings', `${id}.json`), JSON.stringify({ reviewId: id, agentToken: 'a'.repeat(43) }));
+    const client = createAgentClient(directory, deps);
+    const replies = [{ commentId: randomUUID(), text: 'Renamed', outcome: 'fixed' as const }];
+    expect(await client.submit(id, batch, replies, 'Renamed the helper.')).toEqual(answer);
+    expect(await client.submit(id, batch, [{ commentId: replies[0].commentId, text: 'Plain' }])).toEqual(answer);
+    expect(bodies).toEqual([
+      { batchId: batch, replies, summary: 'Renamed the helper.' },
+      { batchId: batch, replies: [{ commentId: replies[0].commentId, text: 'Plain' }] },
+    ]);
+  } finally {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('closes from the agent side and reports the closure as a closed result', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-close-'));
+  const id = randomUUID();
+  const requests: [string | undefined, unknown][] = [];
+  let answer: unknown;
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/api/agent/health') {
+      response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
+      return;
+    }
+    let raw = '';
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      requests.push([request.url, JSON.parse(raw)]);
+      response.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
+    await mkdir(join(directory, 'agent-bindings'));
+    await writeFile(join(directory, 'agent-bindings', `${id}.json`), JSON.stringify({ reviewId: id, agentToken: 'a'.repeat(43) }));
+    const client = createAgentClient(directory, deps);
+    answer = { closed: true, closure: { by: 'agent', verdict: null, note: 'Stopping', at: '2026-01-01T00:00:00.000Z' } };
+    expect(await client.close(id, 'Stopping')).toStrictEqual({ kind: 'closed', reviewId: id, closedBy: 'agent', verdict: null, note: 'Stopping' });
+    answer = { closed: true, closure: { by: 'reviewer', verdict: 'approved', note: null, at: '2026-01-01T00:00:00.000Z' } };
+    expect(await client.close(id)).toStrictEqual({ kind: 'closed', reviewId: id, closedBy: 'reviewer', verdict: 'approved', note: null });
+    expect(requests).toEqual([[`/api/agent/reviews/${id}/agent-close`, { note: 'Stopping' }], [`/api/agent/reviews/${id}/agent-close`, {}]]);
+    answer = { closed: true };
+    await expect(client.close(id)).rejects.toThrow('invalid agent response');
+    answer = { closed: true, closure: { by: 'agent', verdict: 'approved', note: null, at: null } };
+    await expect(client.close(id)).rejects.toThrow('invalid agent response');
+    await expect(client.close('invalid')).rejects.toThrow('Invalid review ID');
   } finally {
     const closed = new Promise<void>(resolve => server.close(() => resolve()));
     server.closeAllConnections();

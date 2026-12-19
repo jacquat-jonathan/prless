@@ -72,6 +72,9 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
     await request(api + 'comments/status' + query, 200, { ids: [line.id], status: 'open' });
     await request(api + 'viewed' + query, 400, { path: 'a.txt', hash: 1 });
     const diff = await request(api + 'diff' + query, 200);
+    // The review's own target decides the range: a mode, base or head in the URL changes nothing.
+    expect(await request(`${api}diff?mode=branch&base=nope&head=-p&review=${reviewId}`, 200)).toEqual(diff);
+    expect(await request(`${api}diff?mode=staged&review=${reviewId}`, 200)).toEqual(diff);
     await request(api + 'viewed' + query, 200, { path: 'a.txt', hash: diff.files[0].hash });
     expect((await request(api + 'diff' + query, 200)).viewed).toEqual({ 'a.txt': diff.files[0].hash });
     await request(api + 'viewed' + query, 200, { path: 'a.txt', hash: null });
@@ -114,9 +117,25 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
       await expect(createAgentCommand(client).parseAsync([
         'submit', reviewId, '--batch', publication.batchId, '--replies', replyFile,
       ], { from: 'user' })).rejects.toThrow('Each reply must provide');
-      await request(`${protocol}/close`, 200, {});
+      for (const [body, error] of [
+        [{}, 'verdict must be approved, approved-commit or dismissed'],
+        [{ verdict: 'lgtm' }, 'verdict must be approved, approved-commit or dismissed'],
+        [{ verdict: 'approved', note: 7 }, 'note must be a string'],
+        [{ verdict: 'approved', note: 'n'.repeat(4001) }, 'Note must be at most 4000 characters'],
+      ] as const) {
+        expect(await request(`${protocol}/close`, 400, body)).toEqual({ code: 'agent_review_invalid', error });
+      }
+      await request(`${protocol}/close`, 403, { verdict: 'approved' }, agentToken);
+      expect(await request(`${protocol}/close`, 200, { verdict: 'approved-commit', note: 'Squash before pushing' })).toEqual({
+        closed: true, closure: { by: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing', at: expect.any(String) },
+      });
+      expect(await request(`${protocol}/wait`, 200, {}, agentToken)).toEqual({
+        kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing',
+      });
       await createAgentCommand(client).parseAsync(['wait', reviewId], { from: 'user' });
-      expect(JSON.parse(stdout.mock.calls.at(-1)?.[0])).toEqual({ kind: 'closed', reviewId });
+      expect(JSON.parse(stdout.mock.calls.at(-1)?.[0])).toEqual({
+        kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing',
+      });
     } finally {
       stdout.mockRestore();
       stderr.mockRestore();
@@ -145,14 +164,14 @@ it('joins at the canonical checkout root and lets the agent read status and mint
       expect(response.status, JSON.stringify(value)).toBe(status);
       return value;
     }
-    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: 2, pid: process.pid });
+    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: 3, pid: process.pid });
     const root = await realpath(repo.dir);
     const fromSub = await request('/api/agent/reviews', 201, null, 'POST', { path: join(repo.dir, 'sub') });
     const fromLink = await request('/api/agent/reviews', 201, null, 'POST', { path: link });
     for (const joined of [fromSub, fromLink]) {
       expect(joined).toEqual({
         reviewId: expect.any(String), url: expect.any(String), agentToken: expect.any(String),
-        repoId: expect.any(String), repoPath: root,
+        repoId: expect.any(String), repoPath: root, target: { mode: 'uncommitted' }, branch: 'main',
       });
       expect(new URL(joined.url).searchParams.get('repo')).toBe(joined.repoId);
     }
@@ -168,6 +187,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
       reviewId, repoId: fromSub.repoId, repoPath: root, branch: 'main',
       createdAt: expect.any(String), updatedAt: expect.any(String), closed: false,
       activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+      target: { mode: 'uncommitted' },
     });
     await request(protocol, 200, reviewer);
     expect(await request(`${protocol}/status`, 200, agentToken)).toMatchObject({ reviewerConnected: true });
@@ -200,5 +220,192 @@ it('joins at the canonical checkout root and lets the agent read status and mint
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
     await rm(plain, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('joins a branch review and lets only the reviewer change its range between batches', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-target-'));
+  const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
+  await repo.git('checkout', '-q', '-b', 'feature');
+  await repo.write('b.txt', 'committed on feature\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-q', '-m', 'feature');
+  await repo.write('a.txt', 'dirty\n');
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  try {
+    const prefix = `http://127.0.0.1:${port}`;
+    async function request(path: string, status: number, token: string | null, body?: unknown) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token !== null) headers.authorization = `Bearer ${token}`;
+      const response = await fetch(prefix + path, {
+        method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const value = await response.json();
+      expect(response.status, JSON.stringify(value)).toBe(status);
+      return value;
+    }
+    for (const [target, code, error] of [
+      [{ mode: 'branch' }, 'agent_review_invalid', 'A base branch is required in branch mode'],
+      [{ mode: 'branch', base: '-main' }, 'agent_review_invalid', 'base must not start with "-"'],
+      [{ mode: 'staged' }, 'agent_review_invalid', 'mode must be uncommitted or branch'],
+      ['branch', 'agent_review_invalid', 'target must be { mode, base?, head? }'],
+      [{ mode: 'branch', base: 7 }, 'agent_review_invalid', 'target must be { mode, base?, head? }'],
+      [{ mode: 'branch', base: 'nope' }, 'git_error', expect.stringContaining('Base branch "nope" does not exist')],
+    ] as const) {
+      expect(await request('/api/agent/reviews', 400, null, { path: repo.dir, target })).toEqual({ code, error });
+    }
+    const joined = await request('/api/agent/reviews', 201, null, { path: repo.dir, target: { mode: 'branch', base: 'main' } });
+    expect(joined).toMatchObject({ target: { mode: 'branch', base: 'main' }, branch: 'feature' });
+    const { reviewId, agentToken } = joined;
+    const url = new URL(joined.url);
+    const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+    const diff = `/api/repos/${url.searchParams.get('repo')}/diff?review=${reviewId}`;
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    const paths = async () => (await request(diff, 200, reviewer)).files.map((file: { path: string }) => file.path);
+    expect(await paths()).toEqual(['a.txt', 'b.txt']);
+    expect(await request(`${protocol}/status`, 200, agentToken)).toMatchObject({ target: { mode: 'branch', base: 'main' } });
+
+    await request(`${protocol}/target`, 403, agentToken, { mode: 'uncommitted' });
+    await request(`${protocol}/target`, 400, reviewer, { mode: 7 });
+    await request(`${protocol}/target`, 400, reviewer, ['uncommitted']);
+    await request(`${protocol}/target`, 400, reviewer, { mode: 'branch', base: '' });
+    expect(await request(`${protocol}/target`, 200, reviewer, { mode: 'uncommitted' })).toEqual({ target: { mode: 'uncommitted' } });
+    expect(await paths()).toEqual(['a.txt']);
+    expect(await request(protocol, 200, reviewer)).toMatchObject({ target: { mode: 'uncommitted' } });
+    expect(await request(`${protocol}/target`, 200, reviewer, { mode: 'branch', base: 'main', head: 'feature' }))
+      .toEqual({ target: { mode: 'branch', base: 'main', head: 'feature' } });
+    expect(await paths()).toEqual(['b.txt']);
+
+    const comment = await request(`/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`, 200, reviewer, {
+      scope: 'overall', text: 'Rename b',
+    });
+    await request(`${protocol}/send`, 200, reviewer, { ids: [comment.id] });
+    expect(await request(`${protocol}/target`, 409, reviewer, { mode: 'uncommitted' })).toEqual({
+      code: 'agent_review_conflict', error: 'The compared range can change once the agent answers the current batch',
+    });
+    expect(await paths()).toEqual(['b.txt']);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('takes reply outcomes and a round summary on submit, and still the old reply shape', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-outcomes-'));
+  const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
+  await repo.write('a.txt', 'changed\n');
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  try {
+    const prefix = `http://127.0.0.1:${port}`;
+    async function request(path: string, status: number, token: string | null, body?: unknown) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token !== null) headers.authorization = `Bearer ${token}`;
+      const response = await fetch(prefix + path, {
+        method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const value = await response.json();
+      expect(response.status, JSON.stringify(value)).toBe(status);
+      return value;
+    }
+    const joined = await request('/api/agent/reviews', 201, null, { path: repo.dir });
+    const { reviewId, agentToken } = joined;
+    const url = new URL(joined.url);
+    const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+    const comments = `/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`;
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    async function round(...texts: string[]) {
+      const ids: string[] = [];
+      for (const text of texts) ids.push((await request(comments, 200, reviewer, { scope: 'overall', text })).id);
+      const { batchId } = await request(`${protocol}/send`, 200, reviewer, { ids });
+      return { batchId, ids };
+    }
+
+    const first = await round('Rename it', 'Drop it', 'Split it');
+    for (const [body, error] of [
+      [{ replies: [{ commentId: first.ids[0], text: 'Done', outcome: 'done' }] }, 'outcome must be fixed, wont-fix or question'],
+      [{ replies: [{ commentId: first.ids[0], text: 'Done', outcome: null }] }, 'outcome must be fixed, wont-fix or question'],
+      [{ replies: [], summary: 7 }, 'summary must be a string'],
+      [{ replies: [], summary: 'x'.repeat(4001) }, 'Summary must be at most 4000 characters'],
+    ] as const) {
+      expect(await request(`${protocol}/submit`, 400, agentToken, { batchId: first.batchId, ...body }))
+        .toEqual({ code: 'agent_review_invalid', error });
+    }
+    const submitted = await request(`${protocol}/submit`, 200, agentToken, {
+      batchId: first.batchId,
+      replies: [
+        { commentId: first.ids[0], text: 'Renamed', outcome: 'fixed' },
+        { commentId: first.ids[1], text: 'Kept', outcome: 'wont-fix' },
+        { commentId: first.ids[2], text: 'Where?', outcome: 'question' },
+      ],
+      summary: 'Renamed the helper; kept the rest.',
+    });
+    expect(submitted).toMatchObject({ kind: 'submitted', reviewId, batchId: first.batchId });
+    const inspected = await request(protocol, 200, reviewer);
+    const outcomes = Object.fromEntries(inspected.replies.map((reply: { commentId: string; outcome?: string }) => [reply.commentId, reply.outcome]));
+    expect(outcomes).toEqual({ [first.ids[0]]: 'fixed', [first.ids[1]]: 'wont-fix', [first.ids[2]]: 'question' });
+    expect(inspected.rounds).toEqual([expect.objectContaining({ number: 1, summary: 'Renamed the helper; kept the rest.' })]);
+
+    const second = await round('One more');
+    const old = await request(`${protocol}/submit`, 200, agentToken, { batchId: second.batchId, replies: [{ commentId: second.ids[0], text: 'Done' }] });
+    expect(await request(`${protocol}/submit`, 200, agentToken, { batchId: second.batchId, replies: [{ commentId: second.ids[0], text: 'Done' }] }))
+      .toEqual(old);
+    const latest = await request(protocol, 200, reviewer);
+    expect(latest.replies.at(-1)).not.toHaveProperty('outcome');
+    expect(latest.rounds.at(-1)).toMatchObject({ number: 2, summary: null });
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('lets the agent close a review without a verdict, never with one', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-close-'));
+  const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
+  await repo.write('a.txt', 'changed\n');
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  try {
+    const prefix = `http://127.0.0.1:${port}`;
+    async function request(path: string, status: number, token: string | null, body?: unknown) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token !== null) headers.authorization = `Bearer ${token}`;
+      const response = await fetch(prefix + path, {
+        method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const value = await response.json();
+      expect(response.status, JSON.stringify(value)).toBe(status);
+      return value;
+    }
+    const joined = await request('/api/agent/reviews', 201, null, { path: repo.dir });
+    const { reviewId, agentToken } = joined;
+    const reviewer = new URLSearchParams(new URL(joined.url).hash.slice(1)).get('reviewer')!;
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    await request(`${protocol}/agent-close`, 403, reviewer, {});
+    await request(`${protocol}/agent-close`, 404, agentToken);
+    for (const [body, error] of [
+      [{ verdict: 'approved' }, 'The agent cannot give a verdict'],
+      [{ verdict: null }, 'The agent cannot give a verdict'],
+      [{ verdict: 'approved', note: 'LGTM' }, 'The agent cannot give a verdict'],
+      [{ note: 7 }, 'note must be a string'],
+      [{ note: 'n'.repeat(4001) }, 'Note must be at most 4000 characters'],
+    ] as const) {
+      expect(await request(`${protocol}/agent-close`, 400, agentToken, body)).toEqual({ code: 'agent_review_invalid', error });
+    }
+    expect(await request(`${protocol}/agent-close`, 400, agentToken, [])).toMatchObject({ error: 'Expected a JSON object' });
+    expect((await request(protocol, 200, reviewer)).closed).toBe(false);
+    const closed = await request(`${protocol}/agent-close`, 200, agentToken, { note: 'The user asked me to stop.' });
+    expect(closed).toEqual({ closed: true, closure: { by: 'agent', verdict: null, note: 'The user asked me to stop.', at: expect.any(String) } });
+    expect((await request(protocol, 200, reviewer)).closure).toEqual(closed.closure);
+    expect(await request(`${protocol}/wait`, 200, agentToken, {})).toEqual({
+      kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.',
+    });
+    // The reviewer's later verdict does not replace the agent's closure.
+    expect(await request(`${protocol}/close`, 200, reviewer, { verdict: 'approved' })).toEqual(closed);
+    expect(await request(`${protocol}/agent-close`, 200, agentToken, {})).toEqual(closed);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
 }, 20_000);

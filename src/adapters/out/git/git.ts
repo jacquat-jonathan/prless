@@ -4,7 +4,8 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { ReviewerError } from '../../../application/review-errors';
 import type { ReviewGit } from '../../../application/review';
 import type { Branches, StackLayer } from '../../../application/review-model';
-import type { Mode } from '../../../domain/types';
+import type { Commits } from '../../../domain/agent-review';
+import type { CompareTarget, Mode } from '../../../domain/types';
 import { parseDiff } from './parse';
 
 export { ReviewerError } from '../../../application/review-errors';
@@ -70,46 +71,68 @@ async function untrackedDiff(repo: string): Promise<string> {
   return out;
 }
 
+/** Where a diff starts and, for a commit range, where it ends; without `to` it ends at the working tree. */
+type Range = { from: string; to?: string };
+
+/** A ref given by a page or an agent; one that starts with "-" could be read by Git as an option. */
+function checkRef(field: string, ref: string) {
+  if (ref.startsWith('-')) throw new ReviewerError(`${field} must not start with "-"`);
+}
+
+async function resolveCommit(repo: string, ref: string): Promise<string | undefined> {
+  try {
+    return (await run(repo, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])).stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
+
 /** `head` in branch mode is a stack layer's PR range (base..head); in uncommitted mode it is the layer whose commit the working tree is compared with. */
-export async function getRawDiff(repo: string, mode: Mode, base?: string, head?: string): Promise<string> {
+async function diffRange(repo: string, mode: Mode, base?: string, head?: string): Promise<Range> {
   await assertGitRepo(repo);
-  let from: string;
+  if (base !== undefined) checkRef('base', base);
+  if (head !== undefined) checkRef('head', head);
   if (mode === 'branch') {
     if (!base) throw new ReviewerError('A base branch is required in branch mode');
-    try {
-      await run(repo, ['rev-parse', '--verify', '-q', `${base}^{commit}`]);
-    } catch {
-      throw new ReviewerError(`Base branch "${base}" does not exist in ${repo}`);
-    }
+    if (!(await resolveCommit(repo, base))) throw new ReviewerError(`Base branch "${base}" does not exist in ${repo}`);
     const target = head ?? 'HEAD';
-    if (head) {
-      try {
-        await run(repo, ['rev-parse', '--verify', '-q', `${head}^{commit}`]);
-      } catch {
-        throw new ReviewerError(`Head ref "${head}" does not exist in ${repo}`);
-      }
-    }
+    if (head && !(await resolveCommit(repo, head))) throw new ReviewerError(`Head ref "${head}" does not exist in ${repo}`);
+    let from: string;
     try {
       from = (await run(repo, ['merge-base', base, target])).stdout.trim();
     } catch {
       throw new ReviewerError(`No common ancestor between "${base}" and ${target}`);
     }
-    if (head) {
-      return (await run(repo, ['diff', '-M', '--no-color', '--no-ext-diff', from, head])).stdout;
-    }
-  } else if (head) {
-    // Uncommitted changes compared with a stack layer's commit
-    try {
-      await run(repo, ['rev-parse', '--verify', '-q', `${head}^{commit}`]);
-    } catch {
-      throw new ReviewerError(`Head ref "${head}" does not exist in ${repo}`);
-    }
-    from = head;
-  } else {
-    from = (await hasHead(repo)) ? 'HEAD' : EMPTY_TREE;
+    return head ? { from, to: head } : { from };
   }
+  if (head) {
+    // Uncommitted changes compared with a stack layer's commit
+    if (!(await resolveCommit(repo, head))) throw new ReviewerError(`Head ref "${head}" does not exist in ${repo}`);
+    return { from: head };
+  }
+  return { from: (await hasHead(repo)) ? 'HEAD' : EMPTY_TREE };
+}
+
+async function rangePatch(repo: string, { from, to }: Range): Promise<string> {
+  if (to) return (await run(repo, ['diff', '-M', '--no-color', '--no-ext-diff', from, to])).stdout;
   const tracked = await run(repo, ['diff', '-M', '--no-color', '--no-ext-diff', from]);
   return tracked.stdout + (await untrackedDiff(repo));
+}
+
+export async function getRawDiff(repo: string, mode: Mode, base?: string, head?: string): Promise<string> {
+  return rangePatch(repo, await diffRange(repo, mode, base, head));
+}
+
+/** A target's patch and the commits it compared: where it starts (null for the empty tree of an unborn
+ *  repository) and the commit it ends at, the head of a commit range or else HEAD (null when unborn). */
+export async function captureDiff(repo: string, target: CompareTarget): Promise<{ patch: string; commits: Commits }> {
+  const range = await diffRange(repo, target.mode, target.base, target.head);
+  const [patch, base, tip] = await Promise.all([
+    rangePatch(repo, range),
+    range.from === EMPTY_TREE ? undefined : resolveCommit(repo, range.from),
+    resolveCommit(repo, range.to ?? 'HEAD'),
+  ]);
+  return { patch, commits: { base: base ?? null, tip: tip ?? null } };
 }
 
 export async function currentBranch(repo: string): Promise<string> {

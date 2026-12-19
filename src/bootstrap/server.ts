@@ -7,7 +7,7 @@ import { createRegistry } from '../adapters/out/filesystem/registry';
 import { createStore } from '../adapters/out/filesystem/store';
 import { watchRepo } from '../adapters/out/filesystem/watch';
 import { appendLog } from '../adapters/out/filesystem/logger';
-import { assertGitRepo, checkoutRoot, currentBranch, getRawDiff, reviewGit } from '../adapters/out/git/git';
+import { assertGitRepo, captureDiff, checkoutRoot, currentBranch, reviewGit } from '../adapters/out/git/git';
 import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
 import { createAgentReviewStorage } from '../adapters/out/filesystem/agent-store';
@@ -40,12 +40,9 @@ export function createApp(opts: {
   const agentReviews = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: createAgentReviewStorage(opts.dataDir),
-    async capture(path, query) {
-      const [patch, branch] = await Promise.all([
-        getRawDiff(path, query?.mode ?? 'uncommitted', query?.base, query?.head),
-        currentBranch(path),
-      ]);
-      return { patch, branch, files: parseDiff(patch) };
+    async capture(path, target) {
+      const [{ patch, commits }, branch] = await Promise.all([captureDiff(path, target), currentBranch(path)]);
+      return { patch, branch, commits, files: parseDiff(patch) };
     },
     reanchor,
     newId: randomUUID,
