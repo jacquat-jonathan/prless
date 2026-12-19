@@ -14,8 +14,11 @@ export function StackBar(props: {
   defaultBase: string | null;
   query: Query;
   onQuery: (q: Query) => void;
+  /** Locks the stack, for example while an agent works on a batch. */
+  disabled?: boolean;
+  lockedReason?: string;
 }) {
-  const { layers, defaultBase, query, onQuery } = props;
+  const { layers, defaultBase, query, onQuery, disabled = false, lockedReason } = props;
   // A layer's PR range must match its base too: the full stack also ends at the top layer, from the trunk.
   const activeIdx = !query.head
     ? -1
@@ -29,6 +32,7 @@ export function StackBar(props: {
   const isFullStack = !!fullStack && query.mode === 'branch' && query.base === fullStack.base && query.head === fullStack.head;
 
   useEffect(() => {
+    if (disabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.metaKey || e.ctrlKey || typing(e)) return;
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -42,7 +46,7 @@ export function StackBar(props: {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [layers, activeIdx, onQuery, query.mode]);
+  }, [layers, activeIdx, onQuery, query.mode, disabled]);
 
   return (
     <div class="stack-bar" role="navigation" aria-label="PR stack">
@@ -56,8 +60,9 @@ export function StackBar(props: {
             type="button"
             class={`stack-step${active ? ' on' : ''}${layer.current ? ' current' : ''}`}
             aria-current={active ? 'step' : undefined}
-            title={`Review ${layer.base}..${layer.name} (${layer.commits} commit${layer.commits === 1 ? '' : 's'})`}
-            onClick={() => onQuery(layerQuery(query.mode, layer))}
+            disabled={disabled}
+            title={disabled && lockedReason ? lockedReason : `Review ${layer.base}..${layer.name} (${layer.commits} commit${layer.commits === 1 ? '' : 's'})`}
+            onClick={() => !disabled && onQuery(layerQuery(query.mode, layer))}
           >
             <span class="stack-index">{i + 1}/{layers.length}</span>
             <span class="stack-name">{layer.name}</span>
@@ -69,8 +74,9 @@ export function StackBar(props: {
         <button
           type="button"
           class={`stack-step stack-full${isFullStack ? ' on' : ''}`}
-          title={`Review ${fullStack.base}..${top.name}`}
-          onClick={() => onQuery(fullStack)}
+          disabled={disabled}
+          title={disabled && lockedReason ? lockedReason : `Review ${fullStack.base}..${top.name}`}
+          onClick={() => !disabled && onQuery(fullStack)}
         >
           Full stack
         </button>

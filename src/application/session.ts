@@ -12,6 +12,8 @@ export type AgentPort = {
   inspect(): Promise<AgentReview>;
   send(ids: string[]): Promise<{ batchId: string; revisionId: string }>;
   close(): Promise<{ closed: true }>;
+  /** Changes the range the review compares; refused while a batch is out or once the review is closed. */
+  setTarget(target: Query): Promise<{ target: Query }>;
 };
 export type SessionOptions = {
   agent?: AgentPort; bindingMissing?: boolean; reviewId?: string; preferred?: string | null; query?: Query;
@@ -81,6 +83,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
   let agentTimer: ReturnType<typeof setInterval> | undefined;
   let inspectSequence = 0;
   let agentErrorKind: 'inspect' | 'action' | null = null;
+  /** The repository of the agent review, once the repositories are known; the review's target decides its range. */
+  let agentRepo: string | undefined;
   const publish = (patch: Partial<SessionState>) => {
     if (disposed) return;
     state = { ...state, ...patch };
@@ -220,6 +224,9 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       const clearError = agentErrorKind === 'inspect';
       if (clearError) agentErrorKind = null;
       publish({ agent, ...(clearError ? { agentError: null } : {}) });
+      // The review decides the range: follow a target set in another tab or by this one.
+      const id = state.repoId ?? agentRepo;
+      if (id && keyFor(id, agent.target) !== activeContext) activate(id, agent.target);
       return true;
     } catch (error) {
       if (!disposed && seq === inspectSequence) {
@@ -305,15 +312,20 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     initialize: async (preferred: string | null | undefined = options.preferred, query: Query = options.query ?? { mode: 'uncommitted' }) => {
       if (disposed || options.bindingMissing) return;
       if (options.agent && !agentTimer) {
-        void inspectAgent();
         agentTimer = setInterval(() => void inspectAgent(), 2000);
+        // The review's target is the range to show, so it is read before any diff is loaded.
+        await inspectAgent();
+        if (disposed) return;
       }
       try {
         const repos = await client.repos();
         if (disposed) return;
         publish({ repos });
         const id = repos.some((r) => r.id === preferred) ? preferred : repos[0]?.id;
-        if (id && !currentKey) activate(id, query);
+        if (options.agent) {
+          agentRepo = id ?? undefined;
+          if (id && state.agent && !currentKey) activate(id, state.agent.target);
+        } else if (id && !currentKey) activate(id, query);
       } catch (e) {
         publish({ error: message(e) });
       }
@@ -326,6 +338,13 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     sendToAgent: (ids?: string[]) =>
       agentAction(() => options.agent!.send(ids ?? commentsForPrompt(state.data?.comments ?? []).map((comment) => comment.id))),
     closeAgentReview: () => agentAction(() => options.agent!.close()),
+    /** Compares another range. In an agent review the review keeps the range, so the change goes through it. */
+    changeTarget: async (target: Query): Promise<boolean> => {
+      if (options.agent) return agentAction(() => options.agent!.setTarget(target));
+      if (!state.repoId || disposed) return false;
+      activate(state.repoId, target);
+      return true;
+    },
     /** Opens the native folder picker and returns the chosen path, or null if cancelled. */
     pickRepo: async (): Promise<string | null> => {
       if (disposed || !client.pickRepo) return null;

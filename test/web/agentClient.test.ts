@@ -15,7 +15,7 @@ it('isolates reviewer mutations with the review id and bearer token', async () =
   vi.stubGlobal('fetch', fetch);
   const agent = createAgentClient('review-1', 'secret', base);
   await agent.client.addComment('repo', { mode: 'uncommitted' }, { scope: 'overall', text: 'Please change' });
-  expect(fetch).toHaveBeenCalledWith('/api/repos/repo/comments?mode=uncommitted&review=review-1', expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ authorization: 'Bearer secret' }) }));
+  expect(fetch).toHaveBeenCalledWith('/api/repos/repo/comments?review=review-1', expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ authorization: 'Bearer secret' }) }));
   await agent.send(['comment-1']);
   expect(fetch).toHaveBeenLastCalledWith('/api/agent/reviews/review-1/send', expect.objectContaining({ method: 'POST', body: JSON.stringify({ ids: ['comment-1'] }) }));
 });

@@ -165,8 +165,14 @@ export function App({ session }: { session: Session }) {
     if (next.mode === 'branch' && next.base) {
       updateSettings({ recentBases: recordRecentBase(settings.recentBases, next.base) });
     }
-    if (repoId) session.activate(repoId, next);
+    void session.changeTarget(next);
   };
+  // In an agent review the range is the review's: it holds while the agent works on a batch and once the review is closed.
+  const targetLocked = agentMode && (!agent || agent.closed || !!agent.activeBatchId || agentBusy);
+  const lockedReason = !targetLocked ? undefined
+    : agent?.closed ? 'This review is closed.'
+      : agent?.activeBatchId ? 'The agent is working on a batch; the compared range can change once it answers.'
+        : 'The review is not ready.';
   const triggerSendToAgent = () => {
     if (settings.confirmSendToAgent) setDialog('send-batch');
     else void session.sendToAgent(open.map((c) => c.id));
@@ -185,7 +191,7 @@ export function App({ session }: { session: Session }) {
     openPalette: () => setDialog('palette'),
     toggleLayout: () => setLayout(layout === 'split' ? 'unified' : 'split'),
     toggleSidebar: () => updateSettings({ sidebarCollapsed: !settings.sidebarCollapsed }),
-    pickBase: !agentMode && query.mode === 'branch' ? () => baseTrigger.current?.click() : null,
+    pickBase: !targetLocked && query.mode === 'branch' ? () => baseTrigger.current?.click() : null,
     refresh: () => void session.refresh(),
   });
   const currentRepo = repos.find((r) => r.id === repoId);
@@ -260,6 +266,8 @@ export function App({ session }: { session: Session }) {
             baseTriggerRef={baseTrigger}
             onQuery={setQuery}
             onRefresh={() => void session.refresh()}
+            disabled={targetLocked}
+            lockedReason={lockedReason}
           />
           <span class="spacer" />
           <div class="seg" role="group" aria-label="Layout">
@@ -273,7 +281,7 @@ export function App({ session }: { session: Session }) {
         </div>
       </header>
       {branches?.stack && branches.stack.length >= 2 && (
-        <StackBar layers={branches.stack} defaultBase={branches.defaultBase} query={query} onQuery={setQuery} />
+        <StackBar layers={branches.stack} defaultBase={branches.defaultBase} query={query} onQuery={setQuery} disabled={targetLocked} lockedReason={lockedReason} />
       )}
       {agentError && <div class="banner" role="alert">{agentError}</div>}
       {(error || vm.copyPending) && (

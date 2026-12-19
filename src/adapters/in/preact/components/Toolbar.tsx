@@ -106,8 +106,12 @@ export function CompareBar(props: {
   baseTriggerRef?: { current: HTMLButtonElement | null };
   onQuery: (q: Query) => void;
   onRefresh: () => void;
+  /** Locks the comparison, for example while an agent works on a batch; Refresh stays available. */
+  disabled?: boolean;
+  lockedReason?: string;
 }) {
-  const { query, branches, recentBases = [] } = props;
+  const { query, branches, recentBases = [], disabled = false } = props;
+  const locked = disabled ? props.lockedReason : undefined;
   const layerOfWorkingTree = query.mode === 'uncommitted' ? query.head : undefined;
 
   const baseGroups: DropdownGroup[] = useMemo(() => {
@@ -134,14 +138,18 @@ export function CompareBar(props: {
         {/* A stack layer picked in the stack bar compares the working tree with it; this button goes back to HEAD. */}
         <button
           class={query.mode === 'uncommitted' ? 'on' : ''}
-          title={layerOfWorkingTree ? `The working tree against ${layerOfWorkingTree}, with every commit since it. Click to compare with HEAD.` : 'Uncommitted changes against HEAD'}
-          onClick={() => props.onQuery({ mode: 'uncommitted' })}
+          disabled={disabled}
+          title={locked ?? (layerOfWorkingTree ? `The working tree against ${layerOfWorkingTree}, with every commit since it. Click to compare with HEAD.` : 'Uncommitted changes against HEAD')}
+          onClick={() => !disabled && props.onQuery({ mode: 'uncommitted' })}
         >
           {layerOfWorkingTree ? `Working tree vs ${layerOfWorkingTree}` : 'Uncommitted vs HEAD'}
         </button>
         <button
           class={query.mode === 'branch' ? 'on' : ''}
+          disabled={disabled}
+          title={locked}
           onClick={() => {
+            if (disabled) return;
             const layer = query.head ? branches?.stack?.find((l) => l.name === query.head) : undefined;
             const base = query.base ?? layer?.base ?? branches?.defaultBase ?? undefined;
             props.onQuery(query.head ? { mode: 'branch', base, head: query.head } : { mode: 'branch', base });
@@ -164,6 +172,8 @@ export function CompareBar(props: {
             searchable
             searchPlaceholder="Filter branches…"
             triggerRef={props.baseTriggerRef}
+            disabled={disabled}
+            title={locked}
             onChange={(base) => props.onQuery({ mode: 'branch', base })}
           />
         </span>

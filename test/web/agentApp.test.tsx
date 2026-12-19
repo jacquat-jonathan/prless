@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/pr
 import type { AgentReview } from '../../src/contracts/http/agent-contract';
 import { createSession, type SessionClient } from '../../src/application/session';
 
-const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn() }));
+const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn(), setTarget: vi.fn() }));
 import { createBrowserSession } from '../../src/bootstrap/browser';
 import { App } from '../../src/adapters/in/preact/App';
 
@@ -21,7 +21,7 @@ function harness() {
     deleteComment: vi.fn(), changeCommentStatus: vi.fn(), setViewed: vi.fn(),
   };
   history.replaceState(null, '', '/?repo=repo&review=review#reviewer=secret');
-  api.inspect.mockResolvedValue(agent); api.send.mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }); api.close.mockResolvedValue({ closed: true });
+  api.inspect.mockResolvedValue(agent); api.send.mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }); api.close.mockResolvedValue({ closed: true }); api.setTarget.mockReset();
   render(<App session={createSession(client, { agent: api, preferred: 'repo' })} />);
   return { client, agent };
 }
@@ -54,6 +54,38 @@ it('shows an error for a failed send, allows retry, and renders closed reviews r
   expect((screen.getByLabelText('Filter files') as HTMLInputElement).matches(':disabled')).toBe(false);
   expect(screen.getAllByTitle('Mark as viewed').every((box) => (box as HTMLInputElement).disabled)).toBe(true);
   expect(document.querySelector('.content-lock')?.matches(':disabled')).toBe(true);
+});
+it('changes the compared range through the review and locks it while a batch is out or the review is closed', async () => {
+  const { agent, client } = harness();
+  const { branches, diff } = client as unknown as Record<'branches' | 'diff', ReturnType<typeof vi.fn>>;
+  branches.mockResolvedValue({ local: ['main', 'feature'], remote: [], defaultBase: 'main' });
+  await screen.findByText('Feedback');
+  const uncommitted = () => screen.getByRole('button', { name: 'Uncommitted vs HEAD' }) as HTMLButtonElement;
+  const branch = () => screen.getByRole('button', { name: 'Branch vs base' }) as HTMLButtonElement;
+  expect(branch().disabled).toBe(false);
+  expect(branch().title).toBe('');
+  api.setTarget.mockResolvedValue({ target: { mode: 'branch', base: 'main' } });
+  api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' } });
+  fireEvent.click(branch());
+  await waitFor(() => expect(api.setTarget).toHaveBeenCalledWith({ mode: 'branch', base: 'main' }));
+  await waitFor(() => expect(diff).toHaveBeenLastCalledWith('repo', { mode: 'branch', base: 'main' }));
+
+  api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' }, activeBatchId: 'batch' });
+  fireEvent.click(screen.getByRole('button', { name: 'Send to agent (1)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send batch (1)' }));
+  await screen.findByText(/Waiting for agent/);
+  const busy = 'The agent is working on a batch; the compared range can change once it answers.';
+  for (const control of [uncommitted(), branch(), screen.getByRole('combobox', { name: 'Base' }) as HTMLButtonElement]) {
+    expect(control.disabled).toBe(true);
+    expect(control.title).toBe(busy);
+  }
+  expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
+
+  api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' }, closed: true, closure: { by: 'reviewer', verdict: null, note: null, at: null } });
+  fireEvent.click(screen.getByText('Close review'));
+  await screen.findByRole('status', { name: /Agent review.*closed/ });
+  expect(uncommitted().disabled).toBe(true);
+  expect(uncommitted().title).toBe('This review is closed.');
 });
 it('requests the original capability when a reviewer link has no token', () => {
   history.replaceState(null, '', '/?repo=repo&review=missing');
