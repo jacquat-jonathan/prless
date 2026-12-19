@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -536,3 +537,210 @@ it('shows a round of a branch review in which the agent committed its fix', asyn
     await review.close();
   }
 });
+
+/** A classic review server on a fresh repository, as `prless <repo>` serves it. */
+async function classicServer(files: Record<string, string>, options: { storage?: Parameters<typeof createApp>[0]['storage'] } = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-invite-'));
+  const repo = await makeTmpRepo(files);
+  const app = createApp({ dataDir, agentWaitMs: 80, ...options });
+  const port = await app.start();
+  const prefix = `http://127.0.0.1:${port}`;
+  let lastHeaders = new Headers();
+  async function request(path: string, status: number, body?: unknown, headers: Record<string, string> = {}, method = body === undefined ? 'GET' : 'POST') {
+    const response = await fetch(prefix + path, {
+      method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const value = await response.json();
+    expect(response.status, JSON.stringify(value)).toBe(status);
+    lastHeaders = response.headers;
+    return value;
+  }
+  return {
+    dataDir, repo, prefix, request, app, headers: () => lastHeaders,
+    repoId: await app.registerRepo(repo.dir),
+    stored: async (reviewId: string) => readFile(join(dataDir, 'agent-reviews', `${reviewId}.json`), 'utf8'),
+    async close() {
+      await app.close();
+      await rm(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const anchorA = { path: 'a.txt', side: 'new', startLine: 1, endLine: 1, code: ['changed'] };
+
+it('invites an agent from the classic routes with the unresolved comments, and marks them sent there', async () => {
+  const server = await classicServer({ 'a.txt': 'before\n' });
+  try {
+    await server.repo.write('a.txt', 'changed\n');
+    const classic = `/api/repos/${server.repoId}/`;
+    const line = await server.request(`${classic}comments?mode=uncommitted`, 200, { scope: 'line', text: 'Rename this', anchor: anchorA });
+    const done = await server.request(`${classic}comments`, 200, { scope: 'file', path: 'a.txt', text: 'Settled' });
+    const overall = await server.request(`${classic}comments`, 200, { scope: 'overall', text: '**Overall** note' });
+    await server.request(`${classic}comments/status`, 200, { ids: [done.id], status: 'resolved' });
+    await server.request(`${classic}viewed`, 200, { path: 'a.txt', hash: (await server.request(`${classic}diff`, 200)).files[0].hash });
+
+    const invited = await server.request(`${classic}agent-review?mode=uncommitted`, 201, {});
+    expect(invited).toEqual({
+      reviewId: expect.stringMatching(/^[0-9a-f-]{36}$/), repoId: server.repoId,
+      reviewerToken: expect.stringMatching(/^[\w-]{43}$/), invitation: expect.stringMatching(/^[0-9a-f-]{36}\.[\w-]{43}$/),
+    });
+    expect(server.headers().get('cache-control')).toBe('no-store');
+    const { reviewId, reviewerToken, invitation } = invited;
+    expect(invitation.startsWith(`${reviewId}.`)).toBe(true);
+    const code = invitation.slice(reviewId.length + 1);
+
+    const agentDiff = await server.request(`${classic}diff?review=${reviewId}`, 200, undefined, { authorization: `Bearer ${reviewerToken}` });
+    expect(agentDiff.comments).toEqual([
+      { ...line, id: expect.any(String), status: 'open' },
+      { ...overall, id: expect.any(String), status: 'open' },
+    ]);
+    expect(agentDiff.comments.map((comment: { id: string }) => comment.id)).not.toContain(line.id);
+    expect(agentDiff.viewed).toEqual({ 'a.txt': expect.any(String) });
+    expect((await server.request(`/api/agent/reviews/${reviewId}`, 200, undefined, { authorization: `Bearer ${reviewerToken}` })))
+      .toMatchObject({ awaitingAgent: true, closed: false, target: { mode: 'uncommitted' } });
+
+    const classicDiff = await server.request(`${classic}diff`, 200);
+    expect(classicDiff.comments.map(({ id, status }: { id: string; status: string }) => [id, status])).toEqual([
+      [line.id, 'sent'], [done.id, 'resolved'], [overall.id, 'sent'],
+    ]);
+
+    const stored = await server.stored(reviewId);
+    expect(JSON.parse(stored)).toMatchObject({ invitationDigest: sha256(code), repoId: server.repoId });
+    for (const secret of [code, invitation, reviewerToken]) expect(stored).not.toContain(secret);
+  } finally {
+    await server.close();
+  }
+}, 20_000);
+
+it('invites into a branch review with the classic range, anchored in the branch diff, at the checkout root', async () => {
+  const server = await classicServer({ 'a.txt': 'base\n', 'sub/b.txt': 'nested\n' });
+  try {
+    await server.repo.git('checkout', '-q', '-b', 'feature');
+    await server.repo.write('a.txt', 'changed\n');
+    await server.repo.git('commit', '-q', '-am', 'feature');
+    const subId = await server.app.registerRepo(join(server.repo.dir, 'sub'));
+    expect(subId).not.toBe(server.repoId);
+    const classic = `/api/repos/${subId}/`;
+    const line = await server.request(`${classic}comments?mode=branch&base=main`, 200, { scope: 'line', text: 'On the branch', anchor: anchorA });
+    const invited = await server.request(`${classic}agent-review?mode=branch&base=main`, 201, {});
+    const reviewer = { authorization: `Bearer ${invited.reviewerToken}` };
+    expect(invited.repoId).toBe(subId);
+    const diff = await server.request(`${classic}diff?review=${invited.reviewId}`, 200, undefined, reviewer);
+    expect(diff.files.map((file: { path: string }) => file.path)).toEqual(['a.txt']);
+    expect(diff.comments).toEqual([{ ...line, id: expect.any(String), status: 'open', outdated: false }]);
+    expect(await server.request(`/api/agent/reviews/${invited.reviewId}`, 200, undefined, reviewer))
+      .toMatchObject({ repoId: subId, target: { mode: 'branch', base: 'main' } });
+    expect(JSON.parse(await server.stored(invited.reviewId)).repoPath).toBe(await realpath(server.repo.dir));
+    expect((await server.request(`${classic}diff?mode=branch&base=main`, 200)).comments[0].status).toBe('sent');
+  } finally {
+    await server.close();
+  }
+}, 20_000);
+
+it('refuses an invite while an agent reviews the checkout, for an unknown repo, a bad ref, a foreign origin or a body that is not JSON', async () => {
+  const server = await classicServer({ 'a.txt': 'base\n' });
+  try {
+    const invite = `/api/repos/${server.repoId}/agent-review`;
+    expect(await server.request(`${invite}?mode=branch&base=-x`, 400, {})).toEqual({ code: 'agent_review_invalid', error: 'base must not start with "-"' });
+    expect(await server.request(`${invite}?mode=uncommitted&head=%20`, 400, {})).toEqual({ code: 'agent_review_invalid', error: 'head must not be empty' });
+    expect(await server.request(`${invite}?mode=branch&base=nope`, 400, {})).toMatchObject({ code: 'git_error' });
+    expect(await server.request('/api/repos/unknown/agent-review', 404, {})).toMatchObject({ code: 'not_found' });
+    expect(await server.request(invite, 403, {}, { origin: 'http://evil.example' })).toMatchObject({ code: 'forbidden' });
+    expect(await server.request(invite, 415, {}, { 'content-type': 'text/plain' })).toMatchObject({ code: 'unsupported_media_type' });
+    await server.request(invite, 404);
+    expect(await readdir(join(server.dataDir, 'agent-reviews')).catch(() => [])).toEqual([]);
+
+    const started = await server.request('/api/agent/reviews', 201, { path: server.repo.dir });
+    expect(await server.request(invite, 409, {})).toEqual({
+      code: 'agent_review_conflict',
+      error: `This checkout already has an open agent review (${started.reviewId}). Get its link with prless --agent open ${started.reviewId}, or end it with prless --agent close ${started.reviewId}.`,
+    });
+    expect(JSON.stringify(await server.request(invite, 409, {}))).not.toContain(started.agentToken);
+  } finally {
+    await server.close();
+  }
+}, 20_000);
+
+it('swaps an invitation for an agent token once, from the review\'s checkout, and refuses every other claim alike', async () => {
+  const server = await classicServer({ 'a.txt': 'base\n' });
+  const elsewhere = await makeTmpRepo({ 'other.txt': 'x\n' });
+  try {
+    const invited = await server.request(`/api/repos/${server.repoId}/agent-review`, 201, {});
+    const { reviewId, invitation } = invited;
+    const code = invitation.slice(reviewId.length + 1);
+    const claim = `/api/agent/reviews/${reviewId}/claim`;
+    const refused = { code: 'agent_review_forbidden', error: 'Invalid or used invitation' };
+    expect(await server.request(claim, 403, { code: `${code.slice(0, -1)}${code.endsWith('A') ? 'B' : 'A'}`, path: server.repo.dir })).toEqual(refused);
+    expect(await server.request('/api/agent/reviews/00000000-0000-4000-8000-000000000000/claim', 403, { code, path: server.repo.dir })).toEqual(refused);
+    expect(await server.request('/api/agent/reviews/not-a-review/claim', 403, { code, path: server.repo.dir })).toEqual(refused);
+    expect(await server.request(claim, 400, { path: server.repo.dir })).toEqual({ code: 'agent_review_invalid', error: 'Invitation code is required' });
+    expect(await server.request(claim, 400, { code })).toEqual({ code: 'agent_review_invalid', error: 'Repository path is required' });
+    expect(await server.request(claim, 400, 'code')).toMatchObject({ code: 'invalid_request' });
+    expect(await server.request(claim, 409, { code, path: elsewhere.dir })).toEqual({
+      code: 'agent_review_conflict', error: `This invitation is for ${await realpath(server.repo.dir)}; run the command in that checkout`,
+    });
+    await server.request(claim, 404);
+
+    const claimed = await server.request(claim, 200, { code, path: join(server.repo.dir, '.') }, { authorization: 'Bearer ignored' });
+    expect(claimed).toEqual({
+      reviewId, agentToken: expect.stringMatching(/^[\w-]{43}$/), repoId: server.repoId, repoPath: await realpath(server.repo.dir),
+      target: { mode: 'uncommitted' }, branch: 'main',
+    });
+    expect(server.headers().get('cache-control')).toBe('no-store');
+    expect(await server.request(`/api/agent/reviews/${reviewId}/status`, 200, undefined, { authorization: `Bearer ${claimed.agentToken}` }))
+      .toMatchObject({ reviewId, closed: false });
+    expect(await server.request(claim, 403, { code, path: server.repo.dir })).toEqual(refused);
+    const stored = await server.stored(reviewId);
+    expect(JSON.parse(stored)).not.toHaveProperty('invitationDigest');
+    expect(JSON.parse(stored).agentDigest).toBe(sha256(claimed.agentToken));
+    for (const secret of [code, claimed.agentToken]) expect(stored).not.toContain(secret);
+
+    // A cancelled invitation is refused the same way, after a restart too.
+    const second = await server.request(`/api/repos/${server.repoId}/agent-review`, 409, {});
+    expect(second.code).toBe('agent_review_conflict');
+    await server.request(`/api/agent/reviews/${reviewId}/agent-close`, 200, {}, { authorization: `Bearer ${claimed.agentToken}` });
+    const next = await server.request(`/api/repos/${server.repoId}/agent-review`, 201, {});
+    const nextCode = next.invitation.slice(next.reviewId.length + 1);
+    await server.request(`/api/agent/reviews/${next.reviewId}/close`, 200, { verdict: 'dismissed', note: 'Cancelled before an agent joined.' }, {
+      authorization: `Bearer ${next.reviewerToken}`,
+    });
+    expect(JSON.parse(await server.stored(next.reviewId))).not.toHaveProperty('invitationDigest');
+    const restarted = createApp({ dataDir: server.dataDir });
+    const port = await restarted.start();
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/agent/reviews/${next.reviewId}/claim`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: nextCode, path: server.repo.dir }),
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual(refused);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await server.close();
+    await rm(elsewhere.dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('still answers an invite when the classic comments cannot be marked as sent', async () => {
+  const data = { comments: [{ id: 'c1', scope: 'overall' as const, text: 'Keep me', status: 'open' as const, outdated: false, createdAt: '2026-01-01T00:00:00.000Z' }], viewed: {} };
+  let calls = 0;
+  const server = await classicServer({ 'a.txt': 'base\n' }, {
+    storage: {
+      async update(_repo, _key, change) {
+        if (++calls > 1) throw new Error('disk full');
+        return change(data).result;
+      },
+    },
+  });
+  try {
+    const invited = await server.request(`/api/repos/${server.repoId}/agent-review`, 201, {});
+    expect(calls).toBe(2);
+    const diff = await server.request(`/api/repos/${server.repoId}/diff?review=${invited.reviewId}`, 200, undefined, {
+      authorization: `Bearer ${invited.reviewerToken}`,
+    });
+    expect(diff.comments).toMatchObject([{ text: 'Keep me', status: 'open' }]);
+  } finally {
+    await server.close();
+  }
+}, 20_000);
