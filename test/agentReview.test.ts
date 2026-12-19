@@ -31,7 +31,7 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
   const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
   const create = (pendingTransactions = new Map<string, Promise<unknown>>()) => createAgentReviews({
     pendingTransactions,
-    storage: { load, save },
+    storage: { load, save, list: async () => [] },
     snapshotTree: async () => null,
     compareTrees: async () => [],
     capture,
@@ -56,7 +56,7 @@ it('replays one immutable batch across restart and an identical submission witho
   expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo', { mode: 'uncommitted' });
   expect(await first.inspect(reviewId, reviewerToken)).toEqual({
     id: reviewId, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' },
-    activeBatchId: null, agentConnected: false,
+    activeBatchId: null, agentConnected: false, awaitingAgent: false,
     revisions: [{ id: expect.any(String), branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z' }], replies: [], rounds: [],
   });
   const liveAbort = new AbortController();

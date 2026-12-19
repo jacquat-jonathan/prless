@@ -60,6 +60,19 @@ describe('review use cases with in-memory ports', () => {
     expect((await review.readReview(repo, workingQuery)).comments).toEqual([]);
   });
 
+  it('reads the stored comments and viewed ticks of a query without reading the diff or writing', async () => {
+    const { git, review, writes } = setup(initial({ 'a.txt': 'old' }));
+    const comment = await review.addComment(repo, branchQuery, { scope: 'overall', text: 'carry me' });
+    writes.mockClear();
+    git.readDiff.mockClear();
+    expect(await review.readComments(repo, branchQuery)).toEqual({ comments: [comment], viewed: { 'a.txt': 'old' } });
+    expect(await review.readComments(repo, workingQuery)).toEqual({ comments: [], viewed: { 'a.txt': 'old' } });
+    git.currentBranch.mockResolvedValue('other');
+    expect(await review.readComments(repo, branchQuery)).toEqual({ comments: [], viewed: { 'a.txt': 'old' } });
+    expect(git.readDiff).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+  });
+
   it('reads a working-tree file through the Git port', async () => {
     const { git, review } = setup();
     expect(await review.readFileLines(repo, 'src/a.ts')).toEqual({ lines: ['one', 'two'] });

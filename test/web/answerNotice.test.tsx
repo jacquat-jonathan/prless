@@ -33,7 +33,7 @@ function page({ permission = 'granted' as NotificationPermission, attentive = fa
     document: { get visibilityState() { return looking.attentive ? 'visible' : 'hidden'; }, hasFocus: () => looking.attentive },
     window: { isSecureContext: true, focus: vi.fn() },
   });
-  const agent: AgentReview = { id: 'review', repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: 'batch-1', revisions: [], replies: [], rounds: [round(1, false)] };
+  const agent: AgentReview = { id: 'review', repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: 'batch-1', awaitingAgent: false, revisions: [], replies: [], rounds: [round(1, false)] };
   const api = { inspect: vi.fn().mockResolvedValue(agent), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
   api.round.mockResolvedValue({ kind: 'changes', batchId: 'batch-1', number: 1, sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', files: [] });
   const client: SessionClient = {
@@ -99,7 +99,7 @@ it('says nothing when the agent closes the review', async () => {
   await waitFor(() => expect(api.inspect).toHaveBeenCalled());
   api.inspect.mockResolvedValue({
     id: 'review', repoId: 'repo', closed: true, closure: { by: 'agent', verdict: null, note: 'Done', at: null }, target: { mode: 'uncommitted' },
-    activeBatchId: null, revisions: [], replies: [], rounds: [round(1, false)],
+    activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [round(1, false)],
   });
   await screen.findByText('The agent closed this review.', {}, POLL);
   expect(screen.queryByRole('status', { name: 'Agent answered' })).toBeNull();

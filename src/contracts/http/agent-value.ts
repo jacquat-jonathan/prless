@@ -1,5 +1,5 @@
 import type {
-  AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentRound, AgentRoundChanges, AgentStatus, AgentSubmission, AgentWait,
+  AgentClaim, AgentInvitation, AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentRound, AgentRoundChanges, AgentStatus, AgentSubmission, AgentWait,
   Closure, CompareTarget,
 } from './agent-contract';
 import { isComment, isNonemptyString, isRecord } from '../review-value';
@@ -90,6 +90,7 @@ export function isAgentRoundChanges(value: unknown): value is AgentRoundChanges 
 
 export function isAgentReview(value: unknown): value is AgentReview {
   return isRecord(value) && isAgentId(value.id) && isNonemptyString(value.repoId) && typeof value.closed === 'boolean'
+    && typeof value.awaitingAgent === 'boolean'
     && (value.closure === null || isClosure(value.closure)) && value.closed === (value.closure !== null) && isTarget(value.target)
     && (value.activeBatchId === null || isAgentId(value.activeBatchId))
     && Array.isArray(value.revisions) && value.revisions.every(isRevision)
@@ -109,6 +110,24 @@ export function isAgentClosure(value: unknown): value is { closed: true; closure
 export function isAgentJoin(value: unknown): value is AgentJoin {
   return isRecord(value) && isAgentId(value.reviewId) && isAgentToken(value.agentToken)
     && typeof value.url === 'string' && URL.canParse(value.url)
+    && isNonemptyString(value.repoId) && isNonemptyString(value.repoPath)
+    && isTarget(value.target) && isNonemptyString(value.branch);
+}
+
+/** The parts of an invitation, `<review id>.<code>`; the code is a token, whose alphabet has no dot. */
+export function parseInvitation(value: unknown): { reviewId: string; code: string } | undefined {
+  if (typeof value !== 'string') return;
+  const [reviewId, code, ...rest] = value.split('.');
+  if (!rest.length && isAgentId(reviewId) && isAgentToken(code)) return { reviewId, code };
+}
+
+export function isAgentInvitation(value: unknown): value is AgentInvitation {
+  return isRecord(value) && isAgentId(value.reviewId) && isNonemptyString(value.repoId) && isAgentToken(value.reviewerToken)
+    && parseInvitation(value.invitation)?.reviewId === value.reviewId;
+}
+
+export function isAgentClaim(value: unknown): value is AgentClaim {
+  return isRecord(value) && isAgentId(value.reviewId) && isAgentToken(value.agentToken)
     && isNonemptyString(value.repoId) && isNonemptyString(value.repoPath)
     && isTarget(value.target) && isNonemptyString(value.branch);
 }

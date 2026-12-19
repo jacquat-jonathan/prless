@@ -132,12 +132,14 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
   const schema = { current: version === 3 };
   const reviewerDigests = reviewerDigestsOf(value);
   if (!reviewerDigests) return invalid();
-  const { repoId, repoPath, agentDigest, closed, closure, target, comments, versions, viewed, revisions, batches, replies } = value;
+  const { repoId, repoPath, agentDigest, invitationDigest, closed, closure, target, comments, versions, viewed, revisions, batches, replies } = value;
   // Version 3 records how a review was closed and what it compares; older versions only whether it was closed.
   const closedWell = schema.current
     ? closed === undefined && (closure === null || isClosure(closure)) && isTarget(target)
     : closure === undefined && typeof closed === 'boolean';
-  if (!closedWell || !isNonemptyString(repoId) || !isNonemptyString(repoPath) || !isDigest(agentDigest)
+  // Version 3 also keeps the digest of an invitation no agent has claimed yet, on an open review only.
+  const invitedWell = invitationDigest === undefined || (schema.current && closure === null && isDigest(invitationDigest));
+  if (!closedWell || !invitedWell || !isNonemptyString(repoId) || !isNonemptyString(repoPath) || !isDigest(agentDigest)
     || !Array.isArray(comments) || !comments.every(isComment)
     || !isVersionMap(versions) || !isRecord(viewed) || !Object.values(viewed).every(isNonemptyString)
     || !Array.isArray(revisions) || !revisions.length || !revisions.every(revision => isRevision(revision, schema))
@@ -152,6 +154,7 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     || !hasValidReplyHistory(batches, replies)) return invalid();
   const common = {
     id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests, comments, versions, viewed: viewed as Record<string, string>,
+    ...(invitationDigest === undefined ? {} : { invitationDigest: invitationDigest as string }),
   };
   if (schema.current) {
     return { ...common, closure: closure as Closure | null, target: target as CompareTarget, revisions, batches, replies };

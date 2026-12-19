@@ -347,3 +347,50 @@ it('keeps a revision\'s snapshot tree in version 3, loads a revision without one
   const treed = { ...older, revisions: older.revisions.map(revision => ({ ...revision, tree: 'd'.repeat(40) })) };
   expect(() => decodeAgentReview(JSON.stringify(treed), older.id as string)).toThrow('invalid format');
 });
+
+it('keeps an unclaimed invitation\'s digest in version 3 only, on an open review, and refuses a malformed one', () => {
+  const review = richFixture();
+  const open = { ...review, closure: null };
+  const invited = { ...open, invitationDigest: 'f'.repeat(64) };
+  expect(decodeAgentReview(JSON.stringify(v3(invited)), review.id)).toEqual(invited);
+  expect(decodeAgentReview(JSON.stringify(v3(open)), review.id)).not.toHaveProperty('invitationDigest');
+  for (const invitationDigest of ['f'.repeat(63), 'F'.repeat(64), 'g'.repeat(64), '', null, 7, 'plain-invitation-code']) {
+    expect(() => decodeAgentReview(JSON.stringify({ ...v3(open), invitationDigest }), review.id)).toThrow('invalid format');
+  }
+  expect(() => decodeAgentReview(JSON.stringify({ ...v3(review), invitationDigest: 'f'.repeat(64) }), review.id)).toThrow('invalid format');
+  for (const version of [1, 2] as const) {
+    const older = { ...legacy(fixture(), version), invitationDigest: 'f'.repeat(64) };
+    expect(() => decodeAgentReview(JSON.stringify(older), older.id as string)).toThrow('invalid format');
+  }
+});
+
+it('lists every readable stored review and skips corrupt, unsupported and foreign files', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-list-'));
+  try {
+    const store = createAgentReviewStorage(dataDir);
+    expect(await store.list()).toEqual([]);
+    const first = fixture();
+    const second = { ...richFixture(), closure: null, invitationDigest: 'f'.repeat(64) };
+    await store.save(first);
+    await store.save(second);
+    const directory = join(dataDir, 'agent-reviews');
+    await writeFile(join(directory, `${randomUUID()}.json`), '{ broken', { mode: 0o600 });
+    await writeFile(join(directory, `${randomUUID()}.json`), JSON.stringify({ ...v3(fixture()), version: 9 }), { mode: 0o600 });
+    await writeFile(join(directory, 'notes.json'), JSON.stringify(v3(fixture())), { mode: 0o600 });
+    await writeFile(join(directory, `${first.id}.json.tmp`), JSON.stringify(v3(first)), { mode: 0o600 });
+    const listed = await store.list();
+    expect(listed.sort((a, b) => a.id.localeCompare(b.id))).toEqual([first, second].sort((a, b) => a.id.localeCompare(b.id)));
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+it('lets a listing error other than a missing directory through', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-list-error-'));
+  try {
+    await writeFile(join(dataDir, 'agent-reviews'), 'not a directory');
+    await expect(createAgentReviewStorage(dataDir).list()).rejects.toMatchObject({ code: 'ENOTDIR' });
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

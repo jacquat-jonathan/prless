@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); histo
 const file = { path: 'a.txt', hash: 'h', status: 'modified' as const, added: 1, removed: 0, hunks: [], collapsedByDefault: false };
 function harness() {
   const comment = { id: 'one', scope: 'overall' as const, text: 'Feedback', status: 'open' as const, outdated: false, createdAt: '2026-01-01' };
-  const agent: AgentReview = { id: 'review', repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+  const agent: AgentReview = { id: 'review', repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
   const client: SessionClient = {
     repos: vi.fn().mockResolvedValue([{ id: 'repo', path: '/repo', name: 'Repository' }]),
     branches: vi.fn().mockResolvedValue({ local: [], remote: [], defaultBase: null }),

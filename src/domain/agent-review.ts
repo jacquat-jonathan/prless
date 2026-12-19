@@ -61,6 +61,8 @@ export type AgentReview = {
   target: CompareTarget;
   activeBatchId: string | null;
   agentConnected?: boolean;
+  /** Whether the review waits for an agent to claim its invitation. */
+  awaitingAgent: boolean;
   revisions: AgentRevision[];
   replies: AgentReply[];
   rounds: AgentRound[];
@@ -87,6 +89,8 @@ export type ReviewSession = {
   repoId: string;
   repoPath: string;
   agentDigest: string;
+  /** Digest of the invitation an agent can claim once; absent once claimed or closed, and on reviews an agent started. */
+  invitationDigest?: string;
   /** Digests of the reviewer links issued for this review, oldest first. */
   reviewerDigests: string[];
   closure: Closure | null;
@@ -128,8 +132,9 @@ export function activeBatch(review: ReviewSession): Batch | undefined {
   return review.batches.at(-1)?.submission ? undefined : review.batches.at(-1);
 }
 
+/** While an invitation waits to be claimed, no agent credential is accepted: the review has no agent yet. */
 export function hasCredential(review: ReviewSession, role: 'agent' | 'reviewer', digest: string): boolean {
-  return (role === 'agent' && review.agentDigest === digest)
+  return (role === 'agent' && review.invitationDigest === undefined && review.agentDigest === digest)
     || (role === 'reviewer' && review.reviewerDigests.includes(digest));
 }
 
@@ -164,6 +169,7 @@ export function publicReview(review: ReviewSession): AgentReview {
     closure: review.closure,
     target: review.target,
     activeBatchId: activeBatch(review)?.id ?? null,
+    awaitingAgent: review.invitationDigest !== undefined,
     revisions: review.revisions.map(({ id, branch, capturedAt }) => ({ id, branch, capturedAt })),
     replies: review.replies,
     rounds: reviewRounds(review),
@@ -206,10 +212,65 @@ export function requireOpen(review: ReviewSession) {
   if (review.closure) throw new AgentReviewError('conflict', 'Review is closed');
 }
 
-/** Closes a review once: the first closure wins and a later one changes nothing. */
+/** Closes a review once: the first closure wins and a later one changes nothing. A closed review can never be claimed. */
 export function closeReview(review: ReviewSession, closure: Closure): Closure {
   review.closure ??= closure;
+  delete review.invitationDigest;
   return review.closure;
+}
+
+/** Whether a review keeps a new invitation out of its checkout: it is open and an agent holds it. */
+export function blocksInvitation(review: ReviewSession, repoPath: string): boolean {
+  return review.repoPath === repoPath && !review.closure && review.invitationDigest === undefined;
+}
+
+/** Compares two digests without stopping at the first difference. */
+function sameDigest(stored: string, presented: string): boolean {
+  return stored.split('').reduce((difference, char, index) => difference | (char.charCodeAt(0) ^ presented.charCodeAt(index)), stored.length ^ presented.length) === 0;
+}
+
+/** Hands a review to the agent holding its invitation: the invitation is spent and the agent's credential replaces the
+ *  unusable one the review was created with. An unknown review and a wrong, used or cancelled invitation are refused alike. */
+export function claimInvitation(
+  review: ReviewSession | undefined, invitationDigest: string, repoPath: string, agentDigest: string,
+): asserts review is ReviewSession {
+  if (!review?.invitationDigest || !sameDigest(review.invitationDigest, invitationDigest)) {
+    throw new AgentReviewError('forbidden', 'Invalid or used invitation');
+  }
+  requireOpen(review);
+  if (review.repoPath !== repoPath) {
+    throw new AgentReviewError('conflict', `This invitation is for ${review.repoPath}; run the command in that checkout`);
+  }
+  review.agentDigest = agentDigest;
+  delete review.invitationDigest;
+}
+
+/** The comments a classic review hands to a new agent review: every unresolved one, as open, with the resolved comments
+ *  its thread continues. Each gets a new id; a reply whose parent stays behind becomes a thread of its own. A line comment
+ *  that lost its anchor in an older version becomes an overall one. Blank comments, which no review accepts, stay behind.
+ *  `carried` holds the source ids of the unresolved comments, in order. */
+export function carryComments(source: Comment[], newId: () => string): { comments: Comment[]; carried: string[] } {
+  const usable = source.filter(comment => comment.text.trim());
+  const byId = new Map<string | undefined, Comment>(usable.map(comment => [comment.id, comment]));
+  const kept = new Set<string>();
+  const carried: string[] = [];
+  for (const comment of usable.filter(candidate => candidate.status !== 'resolved')) {
+    carried.push(comment.id);
+    for (let thread: Comment | undefined = comment; thread && !kept.has(thread.id); thread = byId.get(thread.parentId)) kept.add(thread.id);
+  }
+  const threads = usable.filter(comment => kept.has(comment.id));
+  const ids = new Map<string | undefined, string>(threads.map(comment => [comment.id, newId()]));
+  const comments = threads.map(({ id, parentId, status, ...rest }): Comment => {
+    const parent = ids.get(parentId);
+    return {
+      ...rest,
+      scope: rest.scope === 'line' && !rest.anchor ? 'overall' : rest.scope,
+      id: ids.get(id)!,
+      status: status === 'resolved' ? 'resolved' : 'open',
+      ...(parent ? { parentId: parent } : {}),
+    };
+  });
+  return { comments, carried };
 }
 
 /** What a waiting agent receives once the review is closed: who closed it, the reviewer's verdict and the note. */

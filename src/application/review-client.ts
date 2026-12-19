@@ -2,6 +2,9 @@ import type { CommentStatusAction } from '../domain/comment';
 import type { Comment } from '../domain/types';
 import type { Branches, DiffResponse, NewComment, Query, RepoInfo } from './review-model';
 
+/** A review the page started for an agent: the page's reviewer token and the one-time invitation to hand the agent. */
+export type AgentInvitation = { reviewId: string; repoId: string; reviewerToken: string; invitation: string };
+
 export type SessionClient = {
   repos(): Promise<RepoInfo[]>;
   addRepo(path: string): Promise<{ id: string }>;
