@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -97,6 +97,47 @@ it('refuses wrong-review response identities before writing bindings or feedback
     await expect(client.submit(id, batch, [])).rejects.toThrow('different review or batch');
     error = true;
     await expect(client.submit(id, batch, [])).rejects.toThrow('HTTP 502');
+  } finally {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('sends the replies with their outcomes and the summary, and passes the warning back', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-submit-'));
+  const id = randomUUID();
+  const batch = randomUUID();
+  const bodies: unknown[] = [];
+  const answer = { kind: 'submitted', reviewId: id, batchId: batch, revisionId: randomUUID(), warning: 'HEAD moved' };
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/api/agent/health') {
+      response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
+      return;
+    }
+    let raw = '';
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      bodies.push(JSON.parse(raw));
+      response.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
+    await mkdir(join(directory, 'agent-bindings'));
+    await writeFile(join(directory, 'agent-bindings', `${id}.json`), JSON.stringify({ reviewId: id, agentToken: 'a'.repeat(43) }));
+    const client = createAgentClient(directory, deps);
+    const replies = [{ commentId: randomUUID(), text: 'Renamed', outcome: 'fixed' as const }];
+    expect(await client.submit(id, batch, replies, 'Renamed the helper.')).toEqual(answer);
+    expect(await client.submit(id, batch, [{ commentId: replies[0].commentId, text: 'Plain' }])).toEqual(answer);
+    expect(bodies).toEqual([
+      { batchId: batch, replies, summary: 'Renamed the helper.' },
+      { batchId: batch, replies: [{ commentId: replies[0].commentId, text: 'Plain' }] },
+    ]);
   } finally {
     const closed = new Promise<void>(resolve => server.close(() => resolve()));
     server.closeAllConnections();

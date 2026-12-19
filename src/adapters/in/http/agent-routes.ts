@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { createAgentReviews } from '../../../application/agent-review';
-import { AgentReviewError } from '../../../domain/agent-review';
+import { AgentReviewError, isReplyOutcome } from '../../../domain/agent-review';
 import type { CommentStatusAction } from '../../../domain/comment';
 import type { AgentReplyInput } from '../../../contracts/http/agent-contract';
 import { resolve } from 'node:path';
@@ -37,12 +37,19 @@ function stringList(value: unknown): string[] {
   return value;
 }
 
+/** Replies in the old `{ commentId, text }` shape stay valid; an outcome, when given, must be one of the three. */
 function parseReplies(value: unknown): AgentReplyInput[] {
   if (!Array.isArray(value)) throw new AgentReviewError('invalid', 'replies must be an array');
   return value.map(entry => {
-    const { commentId, text } = object(entry);
-    return { commentId: requiredString(commentId, 'commentId'), text: requiredString(text, 'Reply text') };
+    const { commentId, text, outcome } = object(entry);
+    if (outcome !== undefined && !isReplyOutcome(outcome)) throw new AgentReviewError('invalid', 'outcome must be fixed, wont-fix or question');
+    return { commentId: requiredString(commentId, 'commentId'), text: requiredString(text, 'Reply text'), ...(outcome === undefined ? {} : { outcome }) };
   });
+}
+
+function optionalString(value: unknown, field: string): string | undefined {
+  if (value !== undefined && typeof value !== 'string') throw new AgentReviewError('invalid', `${field} must be a string`);
+  return value;
 }
 
 function target(value: unknown): CompareTarget {
@@ -100,8 +107,9 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       if (action === 'target') return send(response, 200, await reviews.setTarget(id, bearer, target(await readBody(request))));
       if (action === 'close') return send(response, 200, await reviews.close(id, bearer));
       if (action === 'submit') {
-        const { batchId, replies } = object(await readBody(request));
-        return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), { replies: parseReplies(replies) }));
+        const { batchId, replies, summary } = object(await readBody(request));
+        const input = { replies: parseReplies(replies), summary: optionalString(summary, 'summary') };
+        return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), input));
       }
       if (action !== 'wait') throw new AgentReviewError('missing', 'Unknown agent route');
       const lifetime = new AbortController();

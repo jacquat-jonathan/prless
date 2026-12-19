@@ -300,10 +300,12 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
         return { kind: 'batch' as const, reviewId, batchId: result.batch.id, revisionId: result.batch.revisionId, feedbackPath };
       }
     },
-    async submit(reviewId: string, batchId: string, replies: AgentReplyInput[]) {
+    /** Publishes the replies to a batch, with an optional Markdown summary of the round. */
+    async submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string) {
       const { agentToken } = await bind(reviewId);
       const origin = await ensureServer(dataDir);
-      const result = await request(origin, 'POST', `/${reviewId}/submit`, { batchId, replies }, isAgentSubmission, agentToken);
+      const body = { batchId, replies, ...(summary === undefined ? {} : { summary }) };
+      const result = await request(origin, 'POST', `/${reviewId}/submit`, body, isAgentSubmission, agentToken);
       if (result.reviewId !== reviewId || result.batchId !== batchId) {
         throw new Error('Reviewer server returned a different review or batch');
       }

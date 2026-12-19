@@ -62,6 +62,34 @@ describe('agent MCP server', () => {
     expect(await call('submit_replies', { reviewId: 'rev-1', batchId: 'b-1', replies: [] })).toMatchObject({ warning: 'HEAD moved' });
   });
 
+  it('takes an outcome per reply and a round summary', async () => {
+    const { client, submit } = makeClient();
+    const handle = createMcpHandler(client, '1');
+    const signal = new AbortController().signal;
+    const listed = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, signal);
+    type Schema = { properties: Record<string, { type: string; enum?: string[]; items?: Schema }> };
+    const { tools } = listed!.result as { tools: { name: string; inputSchema: Schema }[] };
+    const schema = tools.find(tool => tool.name === 'submit_replies')!.inputSchema;
+    expect(schema.properties.summary).toMatchObject({ type: 'string' });
+    expect(schema.properties.replies.items?.properties.outcome).toMatchObject({ type: 'string', enum: ['fixed', 'wont-fix', 'question'] });
+    const call = async (args: Record<string, unknown>) => {
+      const reply = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'submit_replies', arguments: args } }, signal);
+      const result = reply?.result as { isError?: boolean; content: { text: string }[] };
+      return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text) as Record<string, unknown>;
+    };
+    const replies = [
+      { commentId: 'c1', text: 'Renamed', outcome: 'fixed' }, { commentId: 'c2', text: 'Kept', outcome: 'wont-fix' },
+      { commentId: 'c3', text: 'Which?', outcome: 'question' }, { commentId: 'c4', text: 'It is the API' },
+    ];
+    await call({ reviewId: 'rev-1', batchId: 'b-1', replies, summary: 'Renamed the helper.' });
+    expect(submit).toHaveBeenLastCalledWith('rev-1', 'b-1', replies, 'Renamed the helper.');
+    const calls = submit.mock.calls.length;
+    expect(await call({ reviewId: 'rev-1', batchId: 'b-1', replies: [{ commentId: 'c1', text: 'Done', outcome: 'done' }] }))
+      .toEqual({ error: 'outcome must be fixed, wont-fix or question' });
+    expect(await call({ reviewId: 'rev-1', batchId: 'b-1', replies: [], summary: 7 })).toEqual({ error: 'summary must be a string' });
+    expect(submit).toHaveBeenCalledTimes(calls);
+  });
+
   it('handles initialize, ping, tools/list, and tool calls with inline feedback and replies', async () => {
     const { client, join, submit } = makeClient();
     const handle = createMcpHandler(client, '9.8.7-test', async () => JSON.stringify({ comments: [{ id: 'c1', text: 'Fix this' }] }));
@@ -93,7 +121,7 @@ describe('agent MCP server', () => {
       jsonrpc: '2.0', id: 6, method: 'tools/call',
       params: { name: 'submit_replies', arguments: { reviewId: 'rev-1', batchId: 'b-1', replies: [{ commentId: 'c1', text: 'Done' }] } },
     }, signal);
-    expect(submit).toHaveBeenCalledWith('rev-1', 'b-1', [{ commentId: 'c1', text: 'Done' }]);
+    expect(submit).toHaveBeenCalledWith('rev-1', 'b-1', [{ commentId: 'c1', text: 'Done' }], undefined);
     expect((submitted?.result as { content: { text: string }[] } | undefined)?.content[0].text).toContain('r-2');
 
     // Error cases

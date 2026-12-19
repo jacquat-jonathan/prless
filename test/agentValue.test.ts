@@ -79,7 +79,7 @@ it('accepts a target answer, a join and a submission only in their complete shap
 });
 
 it('accepts a review with its target and closure, and refuses a malformed or inconsistent one', () => {
-  const review = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [] };
+  const review = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
   const closure = { by: 'reviewer', verdict: 'approved', note: 'Thanks', at: '2026-01-01T00:00:00.000Z' };
   expect(isAgentReview(review)).toBe(true);
   expect(isAgentReview({ ...review, closed: true, closure })).toBe(true);
@@ -94,4 +94,35 @@ it('accepts a review with its target and closure, and refuses a malformed or inc
   ]) {
     expect(isAgentReview({ ...review, ...changed }), JSON.stringify(changed)).toBe(false);
   }
+});
+
+it('accepts reply outcomes and rounds on a review, and refuses unknown outcomes or malformed rounds', () => {
+  const reply = { id: randomUUID(), commentId: randomUUID(), batchId: randomUUID(), revisionId: randomUUID(), text: 'Done', author: 'agent' };
+  const round = { batchId: reply.batchId, number: 1, sentRevisionId: randomUUID(), submittedRevisionId: reply.revisionId, summary: 'Renamed it.' };
+  const review = {
+    id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null,
+    revisions: [], replies: [reply, { ...reply, id: randomUUID(), outcome: 'question' }], rounds: [round, { ...round, number: 2, submittedRevisionId: null, summary: null }],
+  };
+  expect(isAgentReview(review)).toBe(true);
+  for (const outcome of ['fixed', 'wont-fix', 'question']) expect(isAgentReview({ ...review, replies: [{ ...reply, outcome }] })).toBe(true);
+  for (const changed of [
+    { rounds: undefined }, { rounds: {} },
+    { replies: [{ ...reply, outcome: 'done' }] }, { replies: [{ ...reply, outcome: null }] },
+    ...[
+      { batchId: 'batch' }, { number: 0 }, { number: 1.5 }, { sentRevisionId: undefined }, { submittedRevisionId: 'revision' },
+      { summary: 1 }, { summary: undefined },
+    ].map(part => ({ rounds: [{ ...round, ...part }] })),
+    { rounds: ['round'] },
+  ]) {
+    expect(isAgentReview({ ...review, ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+});
+
+it('accepts the outcome of an agent answer in a batched thread', () => {
+  const comment = { id: randomUUID(), scope: 'overall', text: 'Thanks', status: 'sent', outdated: false, createdAt: '2026-01-01T00:00:00.000Z' };
+  const wait = (thread: unknown) => ({ kind: 'batch', reviewId: randomUUID(), batch: { id: randomUUID(), revisionId: randomUUID(), comments: [{ ...comment, thread }] } });
+  expect(isAgentWait(wait([{ author: 'reviewer', text: 'Rename' }, { author: 'agent', text: 'Which?', outcome: 'question' }]))).toBe(true);
+  expect(isAgentWait(wait([{ author: 'agent', text: 'Done' }]))).toBe(true);
+  expect(isAgentWait(wait([{ author: 'agent', text: 'Done', outcome: 'done' }]))).toBe(false);
+  expect(isAgentWait(wait([{ author: 'agent', text: 'Done', outcome: null }]))).toBe(false);
 });

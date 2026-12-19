@@ -274,3 +274,72 @@ it('joins a branch review and lets only the reviewer change its range between ba
     await rm(dataDir, { recursive: true, force: true });
   }
 }, 20_000);
+
+it('takes reply outcomes and a round summary on submit, and still the old reply shape', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-outcomes-'));
+  const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
+  await repo.write('a.txt', 'changed\n');
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  try {
+    const prefix = `http://127.0.0.1:${port}`;
+    async function request(path: string, status: number, token: string | null, body?: unknown) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token !== null) headers.authorization = `Bearer ${token}`;
+      const response = await fetch(prefix + path, {
+        method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const value = await response.json();
+      expect(response.status, JSON.stringify(value)).toBe(status);
+      return value;
+    }
+    const joined = await request('/api/agent/reviews', 201, null, { path: repo.dir });
+    const { reviewId, agentToken } = joined;
+    const url = new URL(joined.url);
+    const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+    const comments = `/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`;
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    async function round(...texts: string[]) {
+      const ids: string[] = [];
+      for (const text of texts) ids.push((await request(comments, 200, reviewer, { scope: 'overall', text })).id);
+      const { batchId } = await request(`${protocol}/send`, 200, reviewer, { ids });
+      return { batchId, ids };
+    }
+
+    const first = await round('Rename it', 'Drop it', 'Split it');
+    for (const [body, error] of [
+      [{ replies: [{ commentId: first.ids[0], text: 'Done', outcome: 'done' }] }, 'outcome must be fixed, wont-fix or question'],
+      [{ replies: [{ commentId: first.ids[0], text: 'Done', outcome: null }] }, 'outcome must be fixed, wont-fix or question'],
+      [{ replies: [], summary: 7 }, 'summary must be a string'],
+      [{ replies: [], summary: 'x'.repeat(4001) }, 'Summary must be at most 4000 characters'],
+    ] as const) {
+      expect(await request(`${protocol}/submit`, 400, agentToken, { batchId: first.batchId, ...body }))
+        .toEqual({ code: 'agent_review_invalid', error });
+    }
+    const submitted = await request(`${protocol}/submit`, 200, agentToken, {
+      batchId: first.batchId,
+      replies: [
+        { commentId: first.ids[0], text: 'Renamed', outcome: 'fixed' },
+        { commentId: first.ids[1], text: 'Kept', outcome: 'wont-fix' },
+        { commentId: first.ids[2], text: 'Where?', outcome: 'question' },
+      ],
+      summary: 'Renamed the helper; kept the rest.',
+    });
+    expect(submitted).toMatchObject({ kind: 'submitted', reviewId, batchId: first.batchId });
+    const inspected = await request(protocol, 200, reviewer);
+    const outcomes = Object.fromEntries(inspected.replies.map((reply: { commentId: string; outcome?: string }) => [reply.commentId, reply.outcome]));
+    expect(outcomes).toEqual({ [first.ids[0]]: 'fixed', [first.ids[1]]: 'wont-fix', [first.ids[2]]: 'question' });
+    expect(inspected.rounds).toEqual([expect.objectContaining({ number: 1, summary: 'Renamed the helper; kept the rest.' })]);
+
+    const second = await round('One more');
+    const old = await request(`${protocol}/submit`, 200, agentToken, { batchId: second.batchId, replies: [{ commentId: second.ids[0], text: 'Done' }] });
+    expect(await request(`${protocol}/submit`, 200, agentToken, { batchId: second.batchId, replies: [{ commentId: second.ids[0], text: 'Done' }] }))
+      .toEqual(old);
+    const latest = await request(protocol, 200, reviewer);
+    expect(latest.replies.at(-1)).not.toHaveProperty('outcome');
+    expect(latest.rounds.at(-1)).toMatchObject({ number: 2, summary: null });
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 20_000);

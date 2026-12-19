@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
-import { describeTarget, type AgentReplyInput } from '../../../domain/agent-review';
+import { describeTarget, isReplyOutcome, type AgentReplyInput } from '../../../domain/agent-review';
 import type { CompareTarget } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
@@ -22,7 +22,7 @@ export type McpAgentClient = {
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: McpBrowser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<McpAgentWaitResult>;
-  submit(reviewId: string, batchId: string, replies: AgentReplyInput[]): Promise<AgentSubmission>;
+  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
 };
 
 type JsonRpcRequest = {
@@ -100,7 +100,7 @@ const TOOLS = [
   },
   {
     name: 'submit_replies',
-    description: 'Capture the updated checkout and publish replies for a feedback batch.',
+    description: 'Capture the updated checkout and publish replies for a feedback batch, each with what you did about its thread, and a short summary of the round.',
     inputSchema: {
       type: 'object',
       required: ['reviewId', 'batchId', 'replies'],
@@ -116,21 +116,28 @@ const TOOLS = [
             properties: {
               commentId: { type: 'string' },
               text: { type: 'string' },
+              outcome: {
+                type: 'string', enum: ['fixed', 'wont-fix', 'question'],
+                description: 'What you did about the thread. Omit for a plain answer.',
+              },
             },
           },
         },
+        summary: { type: 'string', description: 'A short Markdown summary of this round for the reviewer, at most 4000 characters' },
       },
     },
   },
 ] as const;
 
 function parseReplies(raw: unknown): AgentReplyInput[] {
-  if (!Array.isArray(raw)) throw new Error('replies must be an array of { commentId, text }');
+  if (!Array.isArray(raw)) throw new Error('replies must be an array of { commentId, text, outcome? }');
   return raw.map((entry) => {
     if (!isRecord(entry) || !isNonemptyString(entry.commentId) || typeof entry.text !== 'string' || !entry.text.trim()) {
       throw new Error('Each reply must include commentId and nonempty text');
     }
-    return { commentId: entry.commentId, text: entry.text };
+    const { outcome } = entry;
+    if (outcome !== undefined && !isReplyOutcome(outcome)) throw new Error('outcome must be fixed, wont-fix or question');
+    return { commentId: entry.commentId, text: entry.text, ...(outcome === undefined ? {} : { outcome }) };
   });
 }
 
@@ -296,7 +303,8 @@ export function createMcpHandler(
           if (!isNonemptyString(args.reviewId) || !isNonemptyString(args.batchId)) {
             throw new Error('reviewId and batchId are required');
           }
-          payload = await client.submit(args.reviewId, args.batchId, parseReplies(args.replies));
+          const replies = parseReplies(args.replies);
+          payload = await client.submit(args.reviewId, args.batchId, replies, optionalString(args.summary, 'summary'));
         } else {
           return err(-32602, `Unknown tool: ${name}`);
         }

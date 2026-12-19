@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
-import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
-import { describeTarget, type AgentReplyInput } from '../../../domain/agent-review';
+import type { AgentStatus, AgentSubmission, AgentSubmissionInput } from '../../../application/agent-review';
+import { describeTarget, isReplyOutcome, type AgentReplyInput } from '../../../domain/agent-review';
 import type { CompareTarget } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
@@ -21,7 +21,7 @@ type AgentClient = {
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: Browser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<AgentWaitResult>;
-  submit(reviewId: string, batchId: string, replies: AgentReplyInput[]): Promise<AgentSubmission>;
+  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
 };
 
 function print(value: unknown) {
@@ -40,15 +40,22 @@ async function printWait(client: AgentClient, reviewId: string, signal: AbortSig
   print(result);
 }
 
-async function repliesFrom(file: string): Promise<AgentReplyInput[]> {
+/** A replies file holds the old bare array of replies, or `{ replies, summary? }`. */
+async function repliesFrom(file: string): Promise<AgentSubmissionInput> {
   const value: unknown = JSON.parse(await readFile(file, 'utf8'));
-  if (!Array.isArray(value)) throw new Error('Reply file must contain an array of { commentId, text } entries');
-  return value.map(entry => {
+  const input = Array.isArray(value) ? { replies: value, summary: undefined } : isRecord(value) ? value : {};
+  if (!Array.isArray(input.replies) || (input.summary !== undefined && typeof input.summary !== 'string')) {
+    throw new Error('Reply file must contain an array of replies or an object with replies and an optional summary');
+  }
+  const replies = input.replies.map((entry: unknown) => {
     if (!isRecord(entry) || !isNonemptyString(entry.commentId) || typeof entry.text !== 'string' || !entry.text.trim()) {
       throw new Error('Each reply must provide a commentId and nonempty text');
     }
-    return { commentId: entry.commentId, text: entry.text };
+    const { outcome } = entry;
+    if (outcome !== undefined && !isReplyOutcome(outcome)) throw new Error('outcome must be fixed, wont-fix or question');
+    return { commentId: entry.commentId, text: entry.text, ...(outcome === undefined ? {} : { outcome }) };
   });
+  return { replies, ...(input.summary === undefined ? {} : { summary: input.summary }) };
 }
 
 async function interruptible(action: (signal: AbortSignal) => Promise<void>) {
@@ -144,7 +151,8 @@ export function createAgentCommand(client: AgentClient) {
     .showHelpAfterError('Run prless --agent submit --help for usage.')
     .addHelpText('after', '\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
     .action(async (reviewId: string, options: { batch: string; replies: string; wait?: boolean }) => interruptible(async signal => {
-      const submitted = await client.submit(reviewId, options.batch, await repliesFrom(options.replies));
+      const { replies, summary } = await repliesFrom(options.replies);
+      const submitted = await client.submit(reviewId, options.batch, replies, summary);
       if (submitted.warning) console.error(`Warning: ${submitted.warning}`);
       if (options.wait) {
         console.error(`Submitted batch ${submitted.batchId} at revision ${submitted.revisionId}.`);

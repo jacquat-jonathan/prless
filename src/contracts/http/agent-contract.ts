@@ -1,10 +1,10 @@
 import type { CompareTarget } from '../../domain/types';
 
 export type {
-  AgentFeedback, AgentReply, AgentReplyInput, AgentReview, AgentReviewSummary, AgentRevision, Closure, Verdict,
+  AgentFeedback, AgentReply, AgentReplyInput, AgentReview, AgentReviewSummary, AgentRevision, AgentRound, Closure, Verdict,
 } from '../../domain/agent-review';
 export type { CompareTarget, ReplyOutcome } from '../../domain/types';
-export type { AgentStatus, AgentSubmission, AgentWait } from '../../application/agent-review';
+export type { AgentStatus, AgentSubmission, AgentSubmissionInput, AgentWait } from '../../application/agent-review';
 
 export type AgentJoin = {
   reviewId: string;

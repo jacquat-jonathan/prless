@@ -143,3 +143,38 @@ it('prints a submit warning on stderr and keeps it in the result', async () => {
   await createAgentCommand(client).parseAsync(['submit', reviewId, '--batch', 'batch', '--replies', replies], { from: 'user' });
   expect(err()).toBe('');
 });
+
+it('reads a replies file as the old array or as an object with replies and a summary', async () => {
+  const client = fakeClient();
+  const replies = join(await mkdtemp(join(tmpdir(), 'prless-agent-replies-')), 'replies.json');
+  const submit = (file: string) => createAgentCommand(client).parseAsync(['submit', reviewId, '--batch', 'batch', '--replies', file], { from: 'user' });
+  await writeFile(replies, JSON.stringify([{ commentId: 'one', text: 'Done' }]));
+  await submit(replies);
+  expect(client.submit).toHaveBeenLastCalledWith(reviewId, 'batch', [{ commentId: 'one', text: 'Done' }], undefined);
+  await writeFile(replies, JSON.stringify({
+    replies: [{ commentId: 'one', text: 'Renamed', outcome: 'fixed' }, { commentId: 'two', text: 'Which one?', outcome: 'question' }],
+    summary: 'Renamed the helper.',
+  }));
+  await submit(replies);
+  expect(client.submit).toHaveBeenLastCalledWith(reviewId, 'batch', [
+    { commentId: 'one', text: 'Renamed', outcome: 'fixed' }, { commentId: 'two', text: 'Which one?', outcome: 'question' },
+  ], 'Renamed the helper.');
+  await writeFile(replies, JSON.stringify({ replies: [{ commentId: 'one', text: 'Kept', outcome: 'wont-fix' }] }));
+  await submit(replies);
+  expect(client.submit).toHaveBeenLastCalledWith(reviewId, 'batch', [{ commentId: 'one', text: 'Kept', outcome: 'wont-fix' }], undefined);
+
+  client.submit.mockClear();
+  for (const [content, message] of [
+    ['{}', 'Reply file must contain an array of replies or an object with replies and an optional summary'],
+    ['"replies"', 'Reply file must contain an array of replies or an object with replies and an optional summary'],
+    ['{"replies":{}}', 'Reply file must contain an array of replies or an object with replies and an optional summary'],
+    ['{"replies":[],"summary":7}', 'Reply file must contain an array of replies or an object with replies and an optional summary'],
+    ['[{"commentId":"one","text":"Done","outcome":"done"}]', 'outcome must be fixed, wont-fix or question'],
+    ['{"replies":[{"commentId":"one","text":"Done","outcome":null}]}', 'outcome must be fixed, wont-fix or question'],
+    ['[{"commentId":"one","text":" "}]', 'Each reply must provide a commentId and nonempty text'],
+  ]) {
+    await writeFile(replies, content);
+    await expect(submit(replies), content).rejects.toThrow(message);
+  }
+  expect(client.submit).not.toHaveBeenCalled();
+});
