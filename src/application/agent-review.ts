@@ -82,6 +82,16 @@ export function createAgentReviews(dependencies: Dependencies) {
     });
   }
 
+  /** Closes a review once and wakes its wait; a review already closed keeps its closure and is not saved again. */
+  async function finish(review: ReviewSession, closure: Closure): Promise<{ closed: true; closure: Closure }> {
+    if (!review.closure) {
+      closeReview(review, closure);
+      await storage.save(review);
+    }
+    waiting.get(review.id)?.wake();
+    return { closed: true, closure: review.closure! };
+  }
+
   async function delivery(id: string, token: string): Promise<AgentWait> {
     return serialize(id, async () => {
       const review = await load(id, 'agent', token);
@@ -281,18 +291,19 @@ export function createAgentReviews(dependencies: Dependencies) {
         };
       });
     },
+    /** The agent ends the review, for example when the user asks it to stop. It never carries a verdict. */
+    closeByAgent(id: string, token: string, input: { note?: string }): Promise<{ closed: true; closure: Closure }> {
+      return serialize(id, async () => {
+        const review = await load(id, 'agent', token);
+        return finish(review, { by: 'agent', verdict: null, note: optionalText(input.note, 'Note'), at: now() });
+      });
+    },
     /** The reviewer closes the review with a verdict and an optional note; a review already closed keeps its closure. */
     close(id: string, token: string, input: { verdict: Verdict; note?: string }): Promise<{ closed: true; closure: Closure }> {
       return serialize(id, async () => {
         const review = await load(id, 'reviewer', token);
         if (!isVerdict(input.verdict)) throw new AgentReviewError('invalid', 'verdict must be approved, approved-commit or dismissed');
-        const note = optionalText(input.note, 'Note');
-        if (!review.closure) {
-          closeReview(review, { by: 'reviewer', verdict: input.verdict, note, at: now() });
-          await storage.save(review);
-        }
-        waiting.get(id)?.wake();
-        return { closed: true, closure: review.closure! };
+        return finish(review, { by: 'reviewer', verdict: input.verdict, note: optionalText(input.note, 'Note'), at: now() });
       });
     },
   };

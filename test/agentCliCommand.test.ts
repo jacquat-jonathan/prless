@@ -22,6 +22,10 @@ function fakeClient() {
     list: vi.fn(async () => []),
     reopen: vi.fn(async () => ({ reviewId, url, browser: { status: 'failed', reason: 'xdg-open exited with code 3' } as const })),
     wait: vi.fn(async () => ({ kind: 'superseded' as const, reviewId })),
+    close: vi.fn(async (_reviewId: string, note?: string) => ({
+      kind: 'closed' as const, reviewId, closedBy: 'agent' as 'agent' | 'reviewer', verdict: null as 'approved' | 'approved-commit' | 'dismissed' | null,
+      note: (note ?? null) as string | null,
+    })),
     submit: vi.fn(async (_reviewId: string, batchId: string, _replies: unknown) => ({
       kind: 'submitted' as const, reviewId, batchId, revisionId: 'revision', warning: undefined as string | undefined,
     })),
@@ -177,4 +181,51 @@ it('reads a replies file as the old array or as an object with replies and a sum
     await expect(submit(replies), content).rejects.toThrow(message);
   }
   expect(client.submit).not.toHaveBeenCalled();
+});
+
+it('closes the review from the agent side, with or without a note', async () => {
+  const client = fakeClient();
+  await createAgentCommand(client).parseAsync(['close', reviewId, '--note', 'The user asked me to stop.'], { from: 'user' });
+  expect(client.close).toHaveBeenLastCalledWith(reviewId, 'The user asked me to stop.');
+  expect(JSON.parse(out())).toEqual({ kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.' });
+  expect(err()).toBe(`Review ${reviewId} closed.`);
+  stdout.mockClear();
+  stderr.mockClear();
+  await createAgentCommand(client).parseAsync(['close', reviewId], { from: 'user' });
+  expect(client.close).toHaveBeenLastCalledWith(reviewId, undefined);
+  expect(JSON.parse(out())).toMatchObject({ closedBy: 'agent', note: null });
+});
+
+it('says when the reviewer had already closed the review, with their verdict', async () => {
+  const client = fakeClient();
+  for (const [verdict, words] of [['approved', 'approved'], ['dismissed', 'dismissed'], [null, 'no verdict']] as const) {
+    client.close.mockResolvedValueOnce({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict, note: 'Thanks' });
+    stderr.mockClear();
+    stdout.mockClear();
+    await createAgentCommand(client).parseAsync(['close', reviewId, '--note', 'Stop'], { from: 'user' });
+    expect(err()).toBe(`Review ${reviewId} was already closed by the reviewer (${words}).`);
+    expect(JSON.parse(out())).toEqual({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict, note: 'Thanks' });
+  }
+});
+
+it('refuses a verdict on close: the agent cannot approve', async () => {
+  const client = fakeClient();
+  const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  await expect(createAgentCommand(client).parseAsync(['close', reviewId, '--verdict', 'approved'], { from: 'user' })).rejects.toThrow(/unknown option '--verdict'/);
+  expect(write.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain("unknown option '--verdict'");
+  expect(client.close).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ closedBy: 'reviewer', verdict: 'approved', note: null }, 'The reviewer closed the review: Approve.'],
+  [{ closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing' }, 'The reviewer closed the review: Approve and commit. Note: Squash before pushing'],
+  [{ closedBy: 'reviewer', verdict: 'dismissed', note: null }, 'The reviewer closed the review: Closed without approving.'],
+  [{ closedBy: 'reviewer', verdict: null, note: null }, 'The reviewer closed the review.'],
+  [{ closedBy: 'agent', verdict: null, note: 'Stopping' }, 'The agent closed the review.'],
+] as const)('tells the human how the review closed when a wait returns %o', async (closed, line) => {
+  const client = fakeClient();
+  client.wait.mockResolvedValueOnce({ kind: 'closed', reviewId, ...closed } as never);
+  await createAgentCommand(client).parseAsync(['wait', reviewId], { from: 'user' });
+  expect(err()).toBe(line);
+  expect(JSON.parse(out())).toEqual({ kind: 'closed', reviewId, ...closed });
 });

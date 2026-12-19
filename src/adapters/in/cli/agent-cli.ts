@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import type { AgentStatus, AgentSubmission, AgentSubmissionInput } from '../../../application/agent-review';
 import { describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
-import type { CompareTarget } from '../../../domain/types';
+import type { CompareTarget, Verdict } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 type AgentWaitResult =
@@ -22,7 +22,20 @@ type AgentClient = {
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: Browser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<AgentWaitResult>;
   submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
+  close(reviewId: string, note?: string): Promise<ClosedResult>;
 };
+
+/** The reviewer's verdict in the words of the close dialog. */
+const VERDICT_WORDS: Record<Verdict, string> = {
+  approved: 'Approve', 'approved-commit': 'Approve and commit', dismissed: 'Closed without approving',
+};
+
+/** One line for the human on how a review closed; the JSON on stdout carries the same. */
+function closedLine(closed: ClosedResult): string {
+  if (closed.closedBy === 'agent') return 'The agent closed the review.';
+  const verdict = closed.verdict ? `: ${VERDICT_WORDS[closed.verdict]}` : '';
+  return `The reviewer closed the review${verdict}.${closed.note ? ` Note: ${closed.note}` : ''}`;
+}
 
 function print(value: unknown) {
   console.log(JSON.stringify(value));
@@ -37,6 +50,7 @@ function reportBrowser(browser: Browser) {
 async function printWait(client: AgentClient, reviewId: string, signal: AbortSignal) {
   const result = await client.wait(reviewId, signal);
   if (result.kind === 'superseded') console.error('Another wait on this review took over; this one stops without feedback.');
+  if (result.kind === 'closed') console.error(closedLine(result));
   print(result);
 }
 
@@ -162,6 +176,19 @@ export function createAgentCommand(client: AgentClient) {
         print(submitted);
       }
     }));
-  for (const command of [join, list, open, wait, submit]) command.exitOverride();
+  const close = root.command('close')
+    .description('End the review from the agent side. It never approves the work; the reviewer sees that the agent closed it.')
+    .argument('<review-id>', 'Review to close')
+    .option('--note <text>', 'A short note for the reviewer, at most 4000 characters')
+    .showHelpAfterError('Run prless --agent close --help for usage.')
+    .addHelpText('after', '\nClose only when the user asks you to stop. If the reviewer already closed the review, their closure is kept and printed.\n\nExamples:\n  prless --agent close REVIEW_ID\n  prless --agent close REVIEW_ID --note "The user asked me to stop."\nOutput: {"kind":"closed","reviewId":...,"closedBy":...,"verdict":...,"note":...} on stdout.')
+    .action(async (reviewId: string, options: { note?: string }) => {
+      const closed = await client.close(reviewId, options.note);
+      console.error(closed.closedBy === 'agent'
+        ? `Review ${reviewId} closed.`
+        : `Review ${reviewId} was already closed by the reviewer (${closed.verdict ?? 'no verdict'}).`);
+      print(closed);
+    });
+  for (const command of [join, list, open, wait, submit, close]) command.exitOverride();
   return root;
 }

@@ -4,9 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { AgentReplyInput, AgentStatus, AgentWait, CompareTarget } from '../../../contracts/http/agent-contract';
-import { checkTarget, sameTarget } from '../../../domain/agent-review';
+import { checkTarget, sameTarget, type ClosedResult } from '../../../domain/agent-review';
 import {
-  isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait,
+  isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait,
 } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 import { writePrivateFile } from '../filesystem/agent-store';
@@ -299,6 +299,17 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
         await writePrivateFile(feedbackPath, result.batch);
         return { kind: 'batch' as const, reviewId, batchId: result.batch.id, revisionId: result.batch.revisionId, feedbackPath };
       }
+    },
+    /**
+     * Ends the review from the agent side, with an optional note for the reviewer. It never approves; a review the
+     * reviewer already closed keeps their closure, which comes back here.
+     */
+    async close(reviewId: string, note?: string): Promise<ClosedResult> {
+      const { agentToken } = await bind(reviewId);
+      const origin = await ensureServer(dataDir);
+      const body = note === undefined ? {} : { note };
+      const { closure } = await request(origin, 'POST', `/${reviewId}/agent-close`, body, isAgentClosure, agentToken);
+      return { kind: 'closed', reviewId, closedBy: closure.by, verdict: closure.verdict, note: closure.note };
     },
     /** Publishes the replies to a batch, with an optional Markdown summary of the round. */
     async submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string) {

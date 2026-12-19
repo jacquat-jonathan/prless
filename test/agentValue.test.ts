@@ -90,6 +90,7 @@ it('accepts a review with its target and closure, and refuses a malformed or inc
       { by: 'someone' }, { verdict: 'lgtm' }, { verdict: undefined }, { note: 1 }, { note: undefined }, { at: 'yesterday' }, { at: undefined },
     ].map(part => ({ closed: true, closure: { ...closure, ...part } })),
     { closed: true, closure: 'closed' },
+    { closed: true, closure: { ...closure, by: 'agent' } },
     ...badTargets.map(target => ({ target })),
   ]) {
     expect(isAgentReview({ ...review, ...changed }), JSON.stringify(changed)).toBe(false);
@@ -133,7 +134,7 @@ it('accepts a closed wait only with who closed it, a known verdict or none, and 
   expect(isAgentWait({ ...closed, closedBy: 'agent', verdict: null, note: null })).toBe(true);
   for (const verdict of ['approved', 'dismissed', null]) expect(isAgentWait({ ...closed, verdict })).toBe(true);
   for (const changed of [
-    { closedBy: 'someone' }, { closedBy: undefined }, { verdict: 'lgtm' }, { verdict: undefined }, { note: 1 }, { note: undefined },
+    { closedBy: 'someone' }, { closedBy: undefined }, { closedBy: 'agent' }, { verdict: 'lgtm' }, { verdict: undefined }, { note: 1 }, { note: undefined },
     { reviewId: 'review' },
   ]) {
     expect(isAgentWait({ ...closed, ...changed }), JSON.stringify(changed)).toBe(false);
@@ -147,6 +148,8 @@ it('accepts a closure answer only with a valid closure', () => {
   for (const value of [
     { closed: true }, { closed: false, closure }, { closed: true, closure: null }, { closed: true, closure: { ...closure, verdict: 'lgtm' } },
     { closed: true, closure: { ...closure, at: 'yesterday' } }, 'closed', null,
+    // The agent can never carry a verdict, so a closure claiming one is refused.
+    { closed: true, closure: { ...closure, by: 'agent', verdict: 'approved' } },
   ]) {
     expect(isAgentClosure(value), JSON.stringify(value)).toBe(false);
   }

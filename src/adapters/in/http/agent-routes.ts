@@ -88,7 +88,7 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
         const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken);
         return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|status|reviewer-link|target))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
       const [, id, action] = match;
       const bearer = token(request);
@@ -109,6 +109,12 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
         // The verdict is checked by the service; the agent has its own route, without one.
         const { verdict, note } = object(await readBody(request));
         return send(response, 200, await reviews.close(id, bearer, { verdict: verdict as Verdict, note: optionalString(note, 'note') }));
+      }
+      if (action === 'agent-close') {
+        // The agent may end a review but can never approve it: a verdict is refused, not ignored.
+        const body = object(await readBody(request));
+        if ('verdict' in body) throw new AgentReviewError('invalid', 'The agent cannot give a verdict');
+        return send(response, 200, await reviews.closeByAgent(id, bearer, { note: optionalString(body.note, 'note') }));
       }
       if (action === 'submit') {
         const { batchId, replies, summary } = object(await readBody(request));

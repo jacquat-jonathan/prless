@@ -284,3 +284,59 @@ describe('closing a review with a verdict', () => {
     expect(save).not.toHaveBeenCalled();
   });
 });
+
+describe('closing a review from the agent side', () => {
+  it('records an agent closure without a verdict, even with a batch out, and wakes the wait', async () => {
+    const { service, data, reviewId, reviewerToken, agentToken } = await batchOfFour();
+    await expect(service.closeByAgent(reviewId, reviewerToken, {})).rejects.toMatchObject({ kind: 'forbidden' });
+    await expect(service.closeByAgent(reviewId, agentToken, { note: 'n'.repeat(4001) })).rejects.toMatchObject({
+      kind: 'invalid', message: 'Note must be at most 4000 characters',
+    });
+    expect(data.get(reviewId)!.closure).toBeNull();
+    const closure = { by: 'agent', verdict: null, note: 'The user asked me to stop.', at: '2026-01-01T00:00:00.000Z' };
+    expect(await service.closeByAgent(reviewId, agentToken, { note: ' The user asked me to stop. ' })).toEqual({ closed: true, closure });
+    expect(data.get(reviewId)!.closure).toEqual(closure);
+    expect(await service.inspect(reviewId, reviewerToken)).toMatchObject({ closed: true, closure, activeBatchId: expect.any(String) });
+    await expect(service.wait(reviewId, agentToken, new AbortController().signal)).resolves.toStrictEqual({
+      kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.',
+    });
+  });
+
+  it('wakes a wait in progress', async () => {
+    const { service, reviewId, agentToken, sent } = await batchOfFour();
+    await service.submit(reviewId, agentToken, sent.batchId, { replies: [] });
+    const waiting = service.wait(reviewId, agentToken, new AbortController().signal);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await service.closeByAgent(reviewId, agentToken, {});
+    await expect(waiting).resolves.toStrictEqual({ kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: null });
+  });
+
+  it('never records a verdict, whatever the agent sends', async () => {
+    const { service, data, reviewId, agentToken } = await batchOfFour();
+    const { closure } = await service.closeByAgent(reviewId, agentToken, { verdict: 'approved', note: undefined } as never);
+    expect(closure).toEqual({ by: 'agent', verdict: null, note: null, at: '2026-01-01T00:00:00.000Z' });
+    expect(data.get(reviewId)!.closure?.verdict).toBeNull();
+  });
+
+  it('keeps the first closure, whichever side closed first', async () => {
+    const agentFirst = await batchOfFour();
+    const { closure } = await agentFirst.service.closeByAgent(agentFirst.reviewId, agentFirst.agentToken, {});
+    agentFirst.save.mockClear();
+    expect(await agentFirst.service.close(agentFirst.reviewId, agentFirst.reviewerToken, { verdict: 'approved', note: 'Late' }))
+      .toEqual({ closed: true, closure });
+    expect(agentFirst.save).not.toHaveBeenCalled();
+    await expect(agentFirst.service.addComment(agentFirst.reviewId, agentFirst.reviewerToken, { scope: 'overall', text: 'Late' }))
+      .rejects.toMatchObject({ kind: 'conflict', message: 'Review is closed' });
+    await expect(agentFirst.service.submit(agentFirst.reviewId, agentFirst.agentToken, agentFirst.sent.batchId, { replies: [] }))
+      .rejects.toMatchObject({ kind: 'conflict', message: 'Review is closed' });
+
+    const reviewerFirst = await batchOfFour();
+    const closed = await reviewerFirst.service.close(reviewerFirst.reviewId, reviewerFirst.reviewerToken, { verdict: 'dismissed' });
+    reviewerFirst.save.mockClear();
+    expect(await reviewerFirst.service.closeByAgent(reviewerFirst.reviewId, reviewerFirst.agentToken, { note: 'Stop' })).toEqual(closed);
+    expect(reviewerFirst.save).not.toHaveBeenCalled();
+    expect(await reviewerFirst.service.wait(reviewerFirst.reviewId, reviewerFirst.agentToken, new AbortController().signal)).toEqual({
+      kind: 'closed', reviewId: reviewerFirst.reviewId, closedBy: 'reviewer', verdict: 'dismissed', note: null,
+    });
+  });
+});

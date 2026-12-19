@@ -145,3 +145,46 @@ it('sends the replies with their outcomes and the summary, and passes the warnin
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('closes from the agent side and reports the closure as a closed result', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-close-'));
+  const id = randomUUID();
+  const requests: [string | undefined, unknown][] = [];
+  let answer: unknown;
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/api/agent/health') {
+      response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
+      return;
+    }
+    let raw = '';
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      requests.push([request.url, JSON.parse(raw)]);
+      response.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
+    await mkdir(join(directory, 'agent-bindings'));
+    await writeFile(join(directory, 'agent-bindings', `${id}.json`), JSON.stringify({ reviewId: id, agentToken: 'a'.repeat(43) }));
+    const client = createAgentClient(directory, deps);
+    answer = { closed: true, closure: { by: 'agent', verdict: null, note: 'Stopping', at: '2026-01-01T00:00:00.000Z' } };
+    expect(await client.close(id, 'Stopping')).toStrictEqual({ kind: 'closed', reviewId: id, closedBy: 'agent', verdict: null, note: 'Stopping' });
+    answer = { closed: true, closure: { by: 'reviewer', verdict: 'approved', note: null, at: '2026-01-01T00:00:00.000Z' } };
+    expect(await client.close(id)).toStrictEqual({ kind: 'closed', reviewId: id, closedBy: 'reviewer', verdict: 'approved', note: null });
+    expect(requests).toEqual([[`/api/agent/reviews/${id}/agent-close`, { note: 'Stopping' }], [`/api/agent/reviews/${id}/agent-close`, {}]]);
+    answer = { closed: true };
+    await expect(client.close(id)).rejects.toThrow('invalid agent response');
+    answer = { closed: true, closure: { by: 'agent', verdict: 'approved', note: null, at: null } };
+    await expect(client.close(id)).rejects.toThrow('invalid agent response');
+    await expect(client.close('invalid')).rejects.toThrow('Invalid review ID');
+  } finally {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

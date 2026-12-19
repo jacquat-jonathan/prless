@@ -43,11 +43,15 @@ function isOptionalOutcome(value: unknown): boolean {
 }
 
 const VERDICT_VALUES: readonly unknown[] = ['approved', 'approved-commit', 'dismissed'];
+/** Who closed a review and the verdict: the reviewer gives one or none (an older closure), the agent never. */
+function isCloser(by: unknown, verdict: unknown): boolean {
+  return (by === 'reviewer' && (verdict === null || VERDICT_VALUES.includes(verdict))) || (by === 'agent' && verdict === null);
+}
+
 function isClosure(value: unknown): value is Closure {
   if (!isRecord(value)) return false;
   const { by, verdict, note, at } = value;
-  return (by === 'reviewer' || by === 'agent') && (verdict === null || VERDICT_VALUES.includes(verdict))
-    && (note === null || typeof note === 'string') && (at === null || isTime(at));
+  return isCloser(by, verdict) && (note === null || typeof note === 'string') && (at === null || isTime(at));
 }
 
 export function isAgentTarget(value: unknown): value is { target: CompareTarget } {
@@ -117,8 +121,7 @@ export function isAgentWait(value: unknown): value is AgentWait {
   if (value.kind === 'pending') return true;
   if (!isAgentId(value.reviewId)) return false;
   if (value.kind === 'closed') {
-    return (value.closedBy === 'reviewer' || value.closedBy === 'agent') && (value.verdict === null || VERDICT_VALUES.includes(value.verdict))
-      && (value.note === null || typeof value.note === 'string');
+    return isCloser(value.closedBy, value.verdict) && (value.note === null || typeof value.note === 'string');
   }
   if (value.kind === 'superseded') return true;
   const { batch } = value;

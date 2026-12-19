@@ -13,8 +13,11 @@ function makeClient() {
   }));
   const wait = vi.fn<McpAgentClient['wait']>(async () => ({ kind: 'batch' as const, reviewId: 'rev-1', batchId: 'b-1', revisionId: 'r-1', feedbackPath: '/tmp/fb.json' }));
   const submit = vi.fn(async () => ({ kind: 'submitted' as const, reviewId: 'rev-1', batchId: 'b-1', revisionId: 'r-2', replies: 1 }));
-  const client: McpAgentClient = { join, list, reopen, wait, submit };
-  return { client, join, list, reopen, wait, submit };
+  const close = vi.fn<McpAgentClient['close']>(async (reviewId: string, note?: string) => ({
+    kind: 'closed' as const, reviewId, closedBy: 'agent' as const, verdict: null, note: note ?? null,
+  }));
+  const client: McpAgentClient = { join, list, reopen, wait, submit, close };
+  return { client, join, list, reopen, wait, submit, close };
 }
 
 describe('agent MCP server', () => {
@@ -90,6 +93,69 @@ describe('agent MCP server', () => {
     expect(submit).toHaveBeenCalledTimes(calls);
   });
 
+  it.each([
+    [{ closedBy: 'reviewer', verdict: 'approved', note: null }, 'The reviewer approved. Report to the user and stop; do not commit unless the user asks.'],
+    [{ closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash first' }, 'The reviewer approved and asks you to commit the reviewed changes. Commit them, then stop. Their note: see note.'],
+    [{ closedBy: 'reviewer', verdict: 'dismissed', note: 'Wrong approach' }, 'The reviewer closed the review without approving. Stop; change nothing else unless the user asks. Their note: see note.'],
+    [{ closedBy: 'agent', verdict: null, note: null }, 'This review was closed from the agent side.'],
+    [{ closedBy: 'reviewer', verdict: null, note: null }, 'The review is closed. Stop.'],
+  ] as const)('tells the agent what to do when a wait returns %o', async (closed, hint) => {
+    const { client, wait } = makeClient();
+    wait.mockResolvedValueOnce({ kind: 'closed', reviewId: 'rev-1', ...closed });
+    const reply = await createMcpHandler(client, '1')({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wait_for_feedback', arguments: { reviewId: 'rev-1' } },
+    }, new AbortController().signal);
+    const result = reply?.result as { isError?: boolean; content: { text: string }[] };
+    expect(JSON.parse(result.content[0].text)).toEqual({ kind: 'closed', reviewId: 'rev-1', ...closed, hint });
+  });
+
+  it('closes a review from the agent side, never with a verdict', async () => {
+    const { client, close } = makeClient();
+    const handle = createMcpHandler(client, '1');
+    const signal = new AbortController().signal;
+    const listed = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, signal);
+    const tool = (listed!.result as { tools: { name: string; description: string; inputSchema: { required: string[]; properties: Record<string, unknown> } }[] })
+      .tools.find(t => t.name === 'close_review')!;
+    expect(tool.description).toBe('End a review from the agent side, for example when the user asks you to stop. It never approves the work. If the reviewer already closed it, returns their verdict.');
+    expect(tool.inputSchema.required).toEqual(['reviewId']);
+    expect(Object.keys(tool.inputSchema.properties)).toEqual(['reviewId', 'note']);
+    const call = async (args: Record<string, unknown>) => {
+      const reply = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'close_review', arguments: args } }, signal);
+      const result = reply?.result as { isError?: boolean; content: { text: string }[] };
+      return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text) as Record<string, unknown>;
+    };
+    expect(await call({ reviewId: 'rev-1', note: 'The user asked me to stop.' })).toEqual({
+      kind: 'closed', reviewId: 'rev-1', closedBy: 'agent', verdict: null, note: 'The user asked me to stop.',
+    });
+    expect(close).toHaveBeenLastCalledWith('rev-1', 'The user asked me to stop.');
+    await call({ reviewId: 'rev-1' });
+    expect(close).toHaveBeenLastCalledWith('rev-1', undefined);
+    const calls = close.mock.calls.length;
+    expect(await call({})).toEqual({ error: 'reviewId is required' });
+    expect(await call({ reviewId: 'rev-1', note: 7 })).toEqual({ error: 'note must be a string' });
+    expect(await call({ reviewId: 'rev-1', verdict: 'approved' })).toEqual({ error: 'The agent cannot give a verdict' });
+    expect(close).toHaveBeenCalledTimes(calls);
+    close.mockResolvedValueOnce({ kind: 'closed', reviewId: 'rev-1', closedBy: 'reviewer', verdict: 'approved', note: null });
+    expect(await call({ reviewId: 'rev-1' })).toEqual({ kind: 'closed', reviewId: 'rev-1', closedBy: 'reviewer', verdict: 'approved', note: null });
+  });
+
+  it('writes nothing but JSON-RPC lines while closing a review over stdio', async () => {
+    const { client } = makeClient();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let out = '';
+    output.on('data', (chunk) => { out += String(chunk); });
+    const done = runMcpServer(client, '1', { input, output });
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'close_review', arguments: { reviewId: 'rev-1', note: 'Stop' } } })}\n`);
+    input.end();
+    await done;
+    const lines = out.trim().split('\n');
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(JSON.parse(line)).toMatchObject({ jsonrpc: '2.0' });
+    expect(JSON.parse(lines[1]).result.content[0].text).toContain('"closedBy": "agent"');
+  });
+
   it('handles initialize, ping, tools/list, and tool calls with inline feedback and replies', async () => {
     const { client, join, submit } = makeClient();
     const handle = createMcpHandler(client, '9.8.7-test', async () => JSON.stringify({ comments: [{ id: 'c1', text: 'Fix this' }] }));
@@ -102,7 +168,7 @@ describe('agent MCP server', () => {
 
     const list = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, signal);
     const tools = ((list?.result as { tools: { name: string }[] } | undefined)?.tools ?? []).map((t) => t.name);
-    expect(tools).toEqual(['start_review', 'list_reviews', 'open_review', 'wait_for_feedback', 'submit_replies']);
+    expect(tools).toEqual(['start_review', 'list_reviews', 'open_review', 'wait_for_feedback', 'submit_replies', 'close_review']);
 
     const started = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'start_review', arguments: { path: '/repo' } } }, signal);
     expect(join).toHaveBeenCalledWith('/repo', { forceNew: false, open: true });

@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
 import { describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
-import type { CompareTarget } from '../../../domain/types';
+import type { CompareTarget, Verdict } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 export type McpAgentWaitResult =
@@ -23,6 +23,7 @@ export type McpAgentClient = {
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: McpBrowser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<McpAgentWaitResult>;
   submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
+  close(reviewId: string, note?: string): Promise<ClosedResult>;
 };
 
 type JsonRpcRequest = {
@@ -127,7 +128,32 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'close_review',
+    description: 'End a review from the agent side, for example when the user asks you to stop. It never approves the work. If the reviewer already closed it, returns their verdict.',
+    inputSchema: {
+      type: 'object',
+      required: ['reviewId'],
+      properties: {
+        reviewId: { type: 'string', description: 'Review ID' },
+        note: { type: 'string', description: 'A short note for the reviewer, at most 4000 characters' },
+      },
+    },
+  },
 ] as const;
+
+/** What the agent should do once a review is closed, by who closed it and the reviewer's verdict. */
+const CLOSED_HINTS: Record<Verdict, string> = {
+  approved: 'The reviewer approved. Report to the user and stop; do not commit unless the user asks.',
+  'approved-commit': 'The reviewer approved and asks you to commit the reviewed changes. Commit them, then stop.',
+  dismissed: 'The reviewer closed the review without approving. Stop; change nothing else unless the user asks.',
+};
+
+function closedHint(closed: ClosedResult): string {
+  if (closed.closedBy === 'agent') return 'This review was closed from the agent side.';
+  const hint = closed.verdict ? CLOSED_HINTS[closed.verdict] : 'The review is closed. Stop.';
+  return closed.note ? `${hint} Their note: see note.` : hint;
+}
 
 function parseReplies(raw: unknown): AgentReplyInput[] {
   if (!Array.isArray(raw)) throw new Error('replies must be an array of { commentId, text, outcome? }');
@@ -297,7 +323,7 @@ export function createMcpHandler(
           } else if (res.kind === 'superseded') {
             payload = { ...res, hint: 'A newer wait_for_feedback call on this review took over. Stop waiting here; do not call it again for this wait.' };
           } else {
-            payload = res;
+            payload = { ...res, hint: closedHint(res) };
           }
         } else if (name === 'submit_replies') {
           if (!isNonemptyString(args.reviewId) || !isNonemptyString(args.batchId)) {
@@ -305,6 +331,11 @@ export function createMcpHandler(
           }
           const replies = parseReplies(args.replies);
           payload = await client.submit(args.reviewId, args.batchId, replies, optionalString(args.summary, 'summary'));
+        } else if (name === 'close_review') {
+          if (!isNonemptyString(args.reviewId)) throw new Error('reviewId is required');
+          // The agent may end a review but never approve it: a verdict is refused, not ignored.
+          if ('verdict' in args) throw new Error('The agent cannot give a verdict');
+          payload = await client.close(args.reviewId, optionalString(args.note, 'note'));
         } else {
           return err(-32602, `Unknown tool: ${name}`);
         }

@@ -214,3 +214,73 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+it('runs a branch round with outcomes and a summary through the real CLI, then the agent closes it', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-round-cli-'));
+  const repo = await makeTmpRepo({ 'example.txt': 'base\n' });
+  await repo.git('checkout', '-q', '-b', 'feature');
+  await repo.write('helper.txt', 'old name\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-q', '-m', 'feature');
+  const env = { ...process.env, PRLESS_DATA_DIR: dataDir, PRLESS_NO_OPEN: '1' };
+  const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo.dir, env, timeout: 12_000 });
+  let daemon: number | undefined;
+  try {
+    const joined = await run('join', '.', '--base', 'main');
+    daemon = (JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { pid: number }).pid;
+    const { reviewId, target } = JSON.parse(joined.stdout) as { reviewId: string; target: unknown };
+    expect(target).toEqual({ mode: 'branch', base: 'main' });
+    const url = new URL(joined.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
+    const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+    async function http(path: string, body?: unknown) {
+      const response = await fetch(url.origin + path, body === undefined
+        ? { headers: { authorization: `Bearer ${reviewer}` } }
+        : { method: 'POST', headers: { authorization: `Bearer ${reviewer}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const value = await response.json();
+      expect(response.ok, JSON.stringify(value)).toBe(true);
+      return value;
+    }
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    const comments = `/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`;
+    const rename = await http(comments, { scope: 'overall', text: 'Rename the helper' });
+    const ask = await http(comments, { scope: 'overall', text: 'Why a text file?' });
+    await http(`${protocol}/send`, { ids: [rename.id, ask.id] });
+    const batch = JSON.parse((await run('wait', reviewId)).stdout) as { batchId: string };
+
+    await repo.write('helper.txt', 'new name\n');
+    await repo.git('commit', '-q', '-am', 'Rename the helper');
+    const replies = join(dataDir, 'replies.json');
+    await writeFile(replies, JSON.stringify({
+      replies: [
+        { commentId: rename.id, text: 'Renamed', outcome: 'fixed' },
+        { commentId: ask.id, text: 'Should it be JSON?', outcome: 'question' },
+      ],
+      summary: 'Renamed the helper and committed it.',
+    }));
+    const submitted = await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
+    expect(JSON.parse(submitted.stdout)).toMatchObject({ kind: 'submitted', reviewId, batchId: batch.batchId });
+    expect(JSON.parse(submitted.stdout)).not.toHaveProperty('warning');
+
+    const inspected = await http(protocol);
+    expect(Object.fromEntries(inspected.replies.map((reply: { commentId: string; outcome: string }) => [reply.commentId, reply.outcome])))
+      .toEqual({ [rename.id]: 'fixed', [ask.id]: 'question' });
+    expect(inspected.rounds).toEqual([expect.objectContaining({ number: 1, summary: 'Renamed the helper and committed it.' })]);
+    const diff = await http(`/api/repos/${url.searchParams.get('repo')}/diff?review=${reviewId}`);
+    expect(diff.files[0].hunks[0].lines.at(-1).text).toBe('new name');
+
+    const closed = await run('close', reviewId, '--note', 'The user asked me to stop.');
+    expect(JSON.parse(closed.stdout)).toEqual({ kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.' });
+    expect(closed.stderr).toBe(`Review ${reviewId} closed.\n`);
+    const waited = await run('wait', reviewId);
+    expect(JSON.parse(waited.stdout)).toEqual({ kind: 'closed', reviewId, closedBy: 'agent', verdict: null, note: 'The user asked me to stop.' });
+    expect(waited.stderr).toBe('The agent closed the review.\n');
+    expect((await http(protocol)).closure).toMatchObject({ by: 'agent', verdict: null });
+    await expect(run('close', reviewId, '--verdict', 'approved')).rejects.toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining("unknown option '--verdict'") });
+  } finally {
+    if (daemon) {
+      process.kill(daemon, 'SIGTERM');
+      await vi.waitFor(async () => expect(await readdir(dataDir)).not.toContain('server.json'), { timeout: 3_000 });
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
