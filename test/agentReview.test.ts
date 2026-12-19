@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createAgentReviews } from '../src/application/agent-review';
-import type { ReviewSession } from '../src/domain/agent-review';
-import type { Comment, FileDiff } from '../src/domain/types';
+import type { Commits, ReviewSession } from '../src/domain/agent-review';
+import type { Comment, CompareTarget, FileDiff } from '../src/domain/types';
+
+type Capture = { patch: string; branch: string; files: FileDiff[]; commits: Commits };
 
 function deferred() {
   let resolve!: () => void;
@@ -20,8 +22,9 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
   let token = 0;
   let identity = 999;
   let patch = 'initial patch';
-  const capture = vi.fn(async (_path: string): Promise<{ patch: string; branch: string; files: FileDiff[] }> => ({
-    patch, branch: 'main', files: [],
+  let commits: Commits = { base: 'a'.repeat(40), tip: 'a'.repeat(40) };
+  const capture = vi.fn(async (_path: string, _target: CompareTarget): Promise<Capture> => ({
+    patch, branch: 'main', files: [], commits,
   }));
   const reanchor = vi.fn((comment: Comment, _files: FileDiff[]) => comment);
   const load = vi.fn(async (id: string) => structuredClone(data.get(id)));
@@ -37,17 +40,22 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
     now: () => '2026-01-01T00:00:00.000Z',
     waitMs: waitMs ?? undefined,
   });
-  return { create, capture, reanchor, load, save, data, setPatch(next: string) { patch = next; } };
+  return {
+    create, capture, reanchor, load, save, data,
+    setPatch(next: string) { patch = next; },
+    setCommits(next: Commits) { commits = next; },
+  };
 }
 
 it('replays one immutable batch across restart and an identical submission without recapturing Git', async () => {
   const setup = harness();
   const first = setup.create();
   const { reviewId, reviewerToken, agentToken } = await first.join('repo', '/repo');
-  expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo');
+  expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo', { mode: 'uncommitted' });
   expect(await first.inspect(reviewId, reviewerToken)).toEqual({
-    id: reviewId, repoId: 'repo', closed: false, activeBatchId: null, agentConnected: false,
-    revisions: [{ id: expect.any(String), branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z' }], replies: [],
+    id: reviewId, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' },
+    activeBatchId: null, agentConnected: false,
+    revisions: [{ id: expect.any(String), branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z' }], replies: [], rounds: [],
   });
   const liveAbort = new AbortController();
   const liveWait = first.wait(reviewId, agentToken, liveAbort.signal);
@@ -78,18 +86,22 @@ it('replays one immutable batch across restart and an identical submission witho
   await restarted.changeComments(reviewId, reviewerToken, [b.id], { type: 'reopen' });
   await restarted.changeComments(reviewId, reviewerToken, [b.id], { type: 'edit', text: 'New draft' });
   const replies = [{ commentId: a.id, text: 'Updated' }, { commentId: b.id, text: 'Renamed' }];
-  const submitted = await restarted.submit(reviewId, agentToken, publication.batchId, replies);
+  const submitted = await restarted.submit(reviewId, agentToken, publication.batchId, { replies });
   expect(submitted).toEqual({
     kind: 'submitted', reviewId, batchId: publication.batchId, revisionId: expect.any(String),
   });
-  const replay = await setup.create().submit(reviewId, agentToken, publication.batchId, [...replies].reverse());
+  const replay = await setup.create().submit(reviewId, agentToken, publication.batchId, { replies: [...replies].reverse() });
   expect(replay).toEqual(submitted);
   expect(setup.capture).toHaveBeenCalledTimes(3);
-  await expect(restarted.submit(reviewId, agentToken, publication.batchId, [])).rejects.toMatchObject({ kind: 'conflict' });
+  await expect(restarted.submit(reviewId, agentToken, publication.batchId, { replies: [] })).rejects.toMatchObject({ kind: 'conflict' });
   expect((await restarted.snapshot(reviewId, reviewerToken)).comments).toEqual([
     { ...a, status: 'answered' }, { ...b, status: 'open', text: 'New draft' },
   ]);
   expect(setup.data.get(reviewId)?.revisions.map(item => item.patch)).toEqual(['initial patch', 'reviewed patch', 'new checkout']);
+  expect(setup.data.get(reviewId)?.revisions.map(({ target, commits }) => ({ target, commits }))).toEqual(Array(3).fill({
+    target: { mode: 'uncommitted' }, commits: { base: 'a'.repeat(40), tip: 'a'.repeat(40) },
+  }));
+  expect(setup.capture.mock.calls.map(([, target]) => target)).toEqual(Array(4).fill({ mode: 'uncommitted' }));
   expect((await restarted.inspect(reviewId, reviewerToken)).replies).toEqual(expect.arrayContaining(replies.map(reply => expect.objectContaining({
     ...reply, author: 'agent', batchId: publication.batchId, revisionId: submitted.revisionId,
   }))));
@@ -121,28 +133,33 @@ it('rejects cross-review credentials and replies, then closes a resumed wait', a
   const first = await service.send(a.reviewId, a.reviewerToken, [thread.id]);
   const second = await service.send(b.reviewId, b.reviewerToken, [other.id]);
 
-  await expect(service.submit(a.reviewId, b.agentToken, first.batchId, [])).rejects.toMatchObject({ kind: 'forbidden' });
-  await expect(service.submit(a.reviewId, a.agentToken, second.batchId, [])).rejects.toMatchObject({
+  await expect(service.submit(a.reviewId, b.agentToken, first.batchId, { replies: [] })).rejects.toMatchObject({ kind: 'forbidden' });
+  await expect(service.submit(a.reviewId, a.agentToken, second.batchId, { replies: [] })).rejects.toMatchObject({
     kind: 'missing', message: 'Unknown batch',
   });
-  await expect(service.submit(a.reviewId, a.agentToken, first.batchId, [{ commentId: other.id, text: 'wrong thread' }]))
+  await expect(service.submit(a.reviewId, a.agentToken, first.batchId, { replies: [{ commentId: other.id, text: 'wrong thread' }] }))
     .rejects.toMatchObject({ kind: 'invalid' });
-  await expect(service.submit(a.reviewId, a.agentToken, first.batchId, [
+  await expect(service.submit(a.reviewId, a.agentToken, first.batchId, { replies: [
     { commentId: thread.id, text: 'one' }, { commentId: thread.id, text: 'two' },
-  ])).rejects.toMatchObject({ kind: 'invalid' });
-  await expect(service.close(a.reviewId, a.agentToken)).rejects.toMatchObject({ kind: 'forbidden' });
-  await service.submit(a.reviewId, a.agentToken, first.batchId, []);
+  ] })).rejects.toMatchObject({ kind: 'invalid' });
+  await expect(service.close(a.reviewId, a.agentToken, { verdict: 'approved' })).rejects.toMatchObject({ kind: 'forbidden' });
+  await service.submit(a.reviewId, a.agentToken, first.batchId, { replies: [] });
   expect((await service.snapshot(a.reviewId, a.reviewerToken)).comments).toEqual([{ ...thread, status: 'sent' }]);
   expect((await service.inspect(b.reviewId, b.reviewerToken)).activeBatchId).toBe(second.batchId);
 
   const baseline = setup.load.mock.calls.length;
   const waiting = service.wait(a.reviewId, a.agentToken, new AbortController().signal);
   await vi.waitFor(() => expect(setup.load.mock.calls.length).toBeGreaterThan(baseline + 1));
-  expect(await service.close(a.reviewId, a.reviewerToken)).toEqual({ closed: true });
-  await expect(waiting).resolves.toEqual({ kind: 'closed', reviewId: a.reviewId });
+  const closure = { by: 'reviewer', verdict: 'approved', note: null, at: '2026-01-01T00:00:00.000Z' };
+  expect(await service.close(a.reviewId, a.reviewerToken, { verdict: 'approved' })).toEqual({ closed: true, closure });
+  await expect(waiting).resolves.toEqual({ kind: 'closed', reviewId: a.reviewId, closedBy: 'reviewer', verdict: 'approved', note: null });
+  expect(setup.data.get(a.reviewId)?.closure).toEqual(closure);
+  expect(await service.inspect(a.reviewId, a.reviewerToken)).toMatchObject({ closed: true, closure });
+  expect(await service.status(a.reviewId, a.agentToken)).toMatchObject({ closed: true });
   setup.save.mockClear();
-  expect(await service.close(a.reviewId, a.reviewerToken)).toEqual({ closed: true });
+  expect(await service.close(a.reviewId, a.reviewerToken, { verdict: 'dismissed', note: 'Later' })).toEqual({ closed: true, closure });
   expect(setup.save).not.toHaveBeenCalled();
+  expect(setup.data.get(a.reviewId)?.closure).toEqual(closure);
   await expect(service.addComment(a.reviewId, a.reviewerToken, { scope: 'overall', text: 'late' }))
     .rejects.toMatchObject({ kind: 'conflict' });
 });
@@ -161,7 +178,7 @@ it('records a late reply without marking an edited sent thread answered', async 
     kind: 'batch', reviewId, batch: { id: sent.batchId, revisionId: sent.revisionId, comments: [thread] },
   });
   const reply = { commentId: thread.id, text: 'Answer to the original question' };
-  const submitted = await service.submit(reviewId, agentToken, sent.batchId, [reply]);
+  const submitted = await service.submit(reviewId, agentToken, sent.batchId, { replies: [reply] });
 
   expect((await service.inspect(reviewId, reviewerToken)).replies).toEqual([
     { ...reply, id: expect.any(String), author: 'agent', batchId: sent.batchId, revisionId: submitted.revisionId },
@@ -179,13 +196,13 @@ it('reuses the published revision when retrying an identical submission', async 
   const thread = await service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Clarify the intent' });
   const { batchId } = await service.send(reviewId, reviewerToken, [thread.id]);
   const replies = [{ commentId: thread.id, text: 'Clarified' }];
-  const published = await service.submit(reviewId, agentToken, batchId, replies);
+  const published = await service.submit(reviewId, agentToken, batchId, { replies });
   const beforeRetry = await service.inspect(reviewId, reviewerToken);
   expect(beforeRetry.revisions).toHaveLength(3);
   expect(beforeRetry.revisions.at(-1)?.id).toBe(published.revisionId);
 
   const restarted = setup.create();
-  const retried = await restarted.submit(reviewId, agentToken, batchId, replies);
+  const retried = await restarted.submit(reviewId, agentToken, batchId, { replies });
   const afterRetry = await restarted.inspect(reviewId, reviewerToken);
   expect(
     { submission: retried, revisions: afterRetry.revisions, replies: afterRetry.replies },
@@ -222,7 +239,7 @@ it('keeps matching viewed hashes and persists the removal of stale markers', asy
   await service.setViewed(reviewId, reviewerToken, 'stale.ts', 'prior');
   expect(setup.data.get(reviewId)?.viewed).toEqual({ 'kept.ts': 'stable', 'stale.ts': 'prior' });
   const files = [file, { ...file, path: 'stale.ts', hash: 'changed' }];
-  setup.capture.mockResolvedValue({ files, branch: 'topic', patch: 'working patch' });
+  setup.capture.mockResolvedValue({ files, branch: 'topic', patch: 'working patch', commits: { base: null, tip: null } });
   expect(await service.snapshot(reviewId, reviewerToken)).toEqual({
     files, branch: 'topic', viewed: { 'kept.ts': 'stable' }, comments: [],
   });
@@ -247,13 +264,13 @@ it('leaves the batch unpublished when any selection is invalid', async () => {
   expect(setup.capture).toHaveBeenCalledTimes(1);
   expect((await service.inspect(reviewId, reviewerToken)).activeBatchId).toBeNull();
   const batch = await service.send(reviewId, reviewerToken, [open.id]);
-  await expect(service.submit(reviewId, agentToken, batch.batchId, [{ commentId: open.id, text: '  ' }]))
+  await expect(service.submit(reviewId, agentToken, batch.batchId, { replies: [{ commentId: open.id, text: '  ' }] }))
     .rejects.toMatchObject({ kind: 'invalid', message: 'Replies must be nonempty and refer to distinct threads in the batch' });
-  await service.close(reviewId, reviewerToken);
+  await service.close(reviewId, reviewerToken, { verdict: 'dismissed' });
   await expect(service.send(reviewId, reviewerToken, [open.id])).rejects.toMatchObject({
     kind: 'conflict', message: 'Review is closed',
   });
-  await expect(service.submit(reviewId, agentToken, batch.batchId, [])).rejects.toMatchObject({
+  await expect(service.submit(reviewId, agentToken, batch.batchId, { replies: [] })).rejects.toMatchObject({
     kind: 'conflict', message: 'Review is closed',
   });
 });
@@ -270,7 +287,7 @@ it('does not change versions for no-op commands and deletes only the requested t
   const { batchId } = await service.send(reviewId, reviewerToken, [kept.id]);
   expect(await service.changeComments(reviewId, reviewerToken, [kept.id], { type: 'edit', text: kept.text }))
     .toEqual([{ ...kept, status: 'sent' }]);
-  await service.submit(reviewId, agentToken, batchId, [{ commentId: kept.id, text: 'Reply' }]);
+  await service.submit(reviewId, agentToken, batchId, { replies: [{ commentId: kept.id, text: 'Reply' }] });
   expect((await service.snapshot(reviewId, reviewerToken)).comments).toEqual([{ ...kept, status: 'answered' }]);
 });
 
@@ -319,7 +336,7 @@ it('uses the live checkout for snapshots and freezes the anchored comment in the
   const files: FileDiff[] = [{
     path: anchor.path, status: 'modified', added: 2, removed: 0, hunks: [], collapsedByDefault: false, hash: 'moved',
   }];
-  setup.capture.mockResolvedValue({ files, branch: 'feature', patch: 'relocated patch' });
+  setup.capture.mockResolvedValue({ files, branch: 'feature', patch: 'relocated patch', commits: { base: null, tip: null } });
   setup.reanchor.mockReturnValue(relocated);
   expect(await service.snapshot(reviewId, reviewerToken)).toEqual({
     files, viewed: {}, branch: 'feature', comments: [relocated],
@@ -510,9 +527,9 @@ it('detaches the abort listener while the pending delivery is still reading stor
 
   const replacement = new AbortController();
   const next = service.wait(reviewId, agentToken, replacement.signal);
-  const closed = await service.close(reviewId, reviewerToken);
-  await expect(next).resolves.toEqual({ kind: 'closed', reviewId });
-  expect(closed).toEqual({ closed: true });
+  const closed = await service.close(reviewId, reviewerToken, { verdict: 'approved-commit', note: ' Squash first ' });
+  await expect(next).resolves.toEqual({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash first' });
+  expect(closed).toEqual({ closed: true, closure: { by: 'reviewer', verdict: 'approved-commit', note: 'Squash first', at: '2026-01-01T00:00:00.000Z' } });
   expect(getEventListeners(replacement.signal, 'abort')).toHaveLength(0);
 });
 
@@ -521,7 +538,7 @@ it('sends a reply with the thread it answers: the earlier comment and the agent 
   const { reviewId, reviewerToken, agentToken } = await service.join('repo', '/repo');
   const question = await service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Why this name?' });
   const first = await service.send(reviewId, reviewerToken, [question.id]);
-  await service.submit(reviewId, agentToken, first.batchId, [{ commentId: question.id, text: 'It matches the API.' }]);
+  await service.submit(reviewId, agentToken, first.batchId, { replies: [{ commentId: question.id, text: 'It matches the API.' }] });
   const reply = await service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Which API?', parentId: question.id });
   const second = await service.send(reviewId, reviewerToken, [reply.id]);
   expect(await service.wait(reviewId, agentToken, new AbortController().signal)).toEqual({

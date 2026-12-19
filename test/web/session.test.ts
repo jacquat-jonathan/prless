@@ -381,8 +381,8 @@ describe('review session', () => {
 
   it('keeps a post-send inspection error until a later inspection succeeds', async () => {
     const { client } = setup();
-    const state = { id: 'review', repoId: 'a', closed: false, activeBatchId: null, revisions: [], replies: [] };
-    const agent = { inspect: vi.fn().mockResolvedValueOnce(state).mockRejectedValueOnce(new Error('inspection failed')).mockResolvedValue({ ...state, activeBatchId: 'batch' }), send: vi.fn().mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }), close: vi.fn() };
+    const state = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const agent = { inspect: vi.fn().mockResolvedValueOnce(state).mockRejectedValueOnce(new Error('inspection failed')).mockResolvedValue({ ...state, activeBatchId: 'batch' }), send: vi.fn().mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }), close: vi.fn(), setTarget: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
     await vi.waitFor(() => expect(session.getState().agent).not.toBeNull());
@@ -397,10 +397,10 @@ describe('review session', () => {
     const { client } = setup();
     const stale = deferred<import('../../src/contracts/http/agent-contract').AgentReview>();
     const sending = deferred<{ batchId: string; revisionId: string }>();
-    const before = { id: 'review', repoId: 'a', closed: false, activeBatchId: null, revisions: [], replies: [] };
-    const agent = { inspect: vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ ...before, activeBatchId: 'batch' }), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn() };
+    const before = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const agent = { inspect: vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ ...before, activeBatchId: 'batch' }), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
-    await session.initialize();
+    void session.initialize();
     const first = session.sendToAgent();
     await session.sendToAgent();
     expect(agent.send).toHaveBeenCalledTimes(1);
@@ -410,15 +410,36 @@ describe('review session', () => {
     await Promise.resolve();
     expect(session.getState().agent?.activeBatchId).toBe('batch');
     session.dispose();
-    await session.closeAgentReview();
+    await session.closeAgentReview('approved');
     expect(agent.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the review with the verdict and the note', async () => {
+    const { client } = setup();
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const closure = { by: 'reviewer' as const, verdict: 'dismissed' as const, note: 'Not this way', at: '2026-01-01T00:00:00.000Z' };
+    const agent = {
+      inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), setTarget: vi.fn(),
+      close: vi.fn().mockResolvedValue({ closed: true, closure }),
+    };
+    const session = createSession(client, { agent, preferred: 'a' });
+    await session.initialize();
+    agent.inspect.mockResolvedValue({ ...review, closed: true, closure });
+    expect(await session.closeAgentReview('dismissed', 'Not this way')).toBe(true);
+    expect(agent.close).toHaveBeenCalledExactlyOnceWith({ verdict: 'dismissed', note: 'Not this way' });
+    expect(session.getState().agent?.closure).toEqual(closure);
+    agent.close.mockRejectedValueOnce(new Error('verdict must be approved, approved-commit or dismissed'));
+    expect(await session.closeAgentReview('approved')).toBe(false);
+    expect(agent.close).toHaveBeenLastCalledWith({ verdict: 'approved' });
+    expect(session.getState().agentError).toBe('verdict must be approved, approved-commit or dismissed');
+    session.dispose();
   });
 
   it('does not inspect or reload after a send finishes following disposal', async () => {
     const { client } = setup();
     const sending = deferred<{ batchId: string; revisionId: string }>();
-    const review = { id: 'review', repoId: 'a', closed: false, activeBatchId: null, revisions: [], replies: [] };
-    const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn() };
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
     session.activate('a', { mode: 'uncommitted' });
@@ -431,6 +452,107 @@ describe('review session', () => {
     expect(client.diff).toHaveBeenCalledTimes(1);
   });
 
+});
+
+describe('the compared range of an agent review', () => {
+  type Review = import('../../src/contracts/http/agent-contract').AgentReview;
+  const review = (target: Review['target'], activeBatchId: string | null = null): Review => ({
+    id: 'review', repoId: 'a', closed: false, closure: null, target, activeBatchId, revisions: [], replies: [], rounds: [],
+  });
+  const branch = { mode: 'branch', base: 'main' } as const;
+  function agentSetup(first: Promise<Review> | Review) {
+    const { client } = setup();
+    client.repos.mockResolvedValue([{ id: 'a', path: '/a', name: 'A' }]);
+    const agent = {
+      inspect: vi.fn<() => Promise<Review>>().mockReturnValueOnce(Promise.resolve(first)),
+      send: vi.fn(), close: vi.fn(), setTarget: vi.fn(),
+    };
+    const session = createSession(client, { agent, preferred: 'a', query: { mode: 'uncommitted' } });
+    return { client, agent, session };
+  }
+
+  it('waits for the review before loading the diff, then shows the review target', async () => {
+    const inspected = deferred<Review>();
+    const { client, agent, session } = agentSetup(inspected.promise);
+    agent.inspect.mockResolvedValue(review(branch));
+    const initialized = session.initialize();
+    await Promise.resolve();
+    expect(client.repos).not.toHaveBeenCalled();
+    expect(client.diff).not.toHaveBeenCalled();
+    inspected.resolve(review(branch));
+    await initialized;
+    expect(session.getState().query).toEqual(branch);
+    await vi.waitFor(() => expect(client.diff).toHaveBeenCalledExactlyOnceWith('a', branch));
+    session.dispose();
+  });
+
+  it('shows the error and loads nothing while the review cannot be read, then follows it once it can', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, agent, session } = agentSetup(Promise.reject(new Error('Invalid review credentials')));
+      agent.inspect.mockResolvedValue(review(branch));
+      await session.initialize();
+      expect(session.getState().agentError).toBe('Invalid review credentials');
+      expect(client.diff).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(session.getState().query).toEqual(branch);
+      expect(client.diff).toHaveBeenCalledWith('a', branch);
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('follows a target set in another tab and does not reload for the same target', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, agent, session } = agentSetup(review({ mode: 'uncommitted' }));
+      agent.inspect.mockResolvedValue(review({ mode: 'uncommitted' }));
+      await session.initialize();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.diff).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(client.diff).toHaveBeenCalledTimes(1);
+      agent.inspect.mockResolvedValue(review({ mode: 'uncommitted', head: 'layer-1' }));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(session.getState().query).toEqual({ mode: 'uncommitted', head: 'layer-1' });
+      expect(client.diff).toHaveBeenLastCalledWith('a', { mode: 'uncommitted', head: 'layer-1' });
+      expect(client.diff).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(client.diff).toHaveBeenCalledTimes(2);
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('changes the target through the review and keeps the range when the review refuses', async () => {
+    const { client, agent, session } = agentSetup(review({ mode: 'uncommitted' }));
+    agent.inspect.mockResolvedValue(review({ mode: 'uncommitted' }));
+    await session.initialize();
+    agent.setTarget.mockRejectedValueOnce(new Error('The compared range can change once the agent answers the current batch'));
+    expect(await session.changeTarget(branch)).toBe(false);
+    expect(agent.setTarget).toHaveBeenCalledWith(branch);
+    expect(session.getState().agentError).toBe('The compared range can change once the agent answers the current batch');
+    expect(session.getState().query).toEqual({ mode: 'uncommitted' });
+
+    agent.setTarget.mockResolvedValueOnce({ target: branch });
+    agent.inspect.mockResolvedValue(review(branch));
+    expect(await session.changeTarget(branch)).toBe(true);
+    expect(session.getState().query).toEqual(branch);
+    expect(session.getState().agentError).toBeNull();
+    expect(client.diff).toHaveBeenCalledWith('a', branch);
+    session.dispose();
+  });
+
+  it('switches the range directly outside an agent review', async () => {
+    const { client, session } = setup();
+    session.activate('a', { mode: 'uncommitted' });
+    expect(await session.changeTarget(branch)).toBe(true);
+    expect(session.getState().query).toEqual(branch);
+    await vi.waitFor(() => expect(client.diff).toHaveBeenLastCalledWith('a', branch));
+    expect(await createSession(client).changeTarget(branch)).toBe(false);
+  });
 });
 
 describe('reading working-tree files', () => {

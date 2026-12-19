@@ -2,25 +2,28 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
-import type { AgentReplyInput } from '../../../domain/agent-review';
+import { describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
+import type { CompareTarget, Verdict } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 export type McpAgentWaitResult =
   | { kind: 'batch'; reviewId: string; batchId: string; revisionId: string; feedbackPath: string }
-  | { kind: 'closed'; reviewId: string }
+  | ClosedResult
   | { kind: 'superseded'; reviewId: string };
 
 /** Whether the browser opened, or why it was not opened. */
 export type McpBrowser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: string };
 
 export type McpAgentClient = {
-  join(path: string, options: { forceNew: boolean; open: boolean }): Promise<{
+  join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget }): Promise<{
     reviewId: string; url: string | null; reused: boolean; activeBatchId: string | null; browser: McpBrowser;
+    target: CompareTarget; targetMismatch: boolean; branch: string;
   }>;
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: McpBrowser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<McpAgentWaitResult>;
-  submit(reviewId: string, batchId: string, replies: AgentReplyInput[]): Promise<AgentSubmission>;
+  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
+  close(reviewId: string, note?: string): Promise<ClosedResult>;
 };
 
 type JsonRpcRequest = {
@@ -46,13 +49,15 @@ const PROGRESS_INTERVAL_MS = 15_000;
 const TOOLS = [
   {
     name: 'start_review',
-    description: 'Join the open review of a Git checkout, or start one, and open it in the user\'s browser. Returns { reviewId, reused, url, browser, activeBatchId, next }. url is null when the review is already open in a connected browser tab. Follow next.',
+    description: 'Join the open review of a Git checkout, or start one, and open it in the user\'s browser. Without base the review shows uncommitted changes only, so do not commit while it is open. Returns { reviewId, reused, url, browser, activeBatchId, target, next }. url is null when the review is already open in a connected browser tab. Follow next.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path to the Git repository (defaults to ".")' },
         new: { type: 'boolean', description: 'Start a new review even if this checkout has an open one (default false)' },
         openBrowser: { type: 'boolean', description: 'Open the review in the user\'s browser (default true)' },
+        base: { type: 'string', description: 'Compare the branch with this base branch, for example main; commit your fixes when set' },
+        head: { type: 'string', description: 'A stack layer to review; needs base' },
       },
     },
   },
@@ -96,7 +101,7 @@ const TOOLS = [
   },
   {
     name: 'submit_replies',
-    description: 'Capture the updated checkout and publish replies for a feedback batch.',
+    description: 'Capture the updated checkout and publish replies for a feedback batch, each with what you did about its thread, and a short summary of the round.',
     inputSchema: {
       type: 'object',
       required: ['reviewId', 'batchId', 'replies'],
@@ -112,21 +117,53 @@ const TOOLS = [
             properties: {
               commentId: { type: 'string' },
               text: { type: 'string' },
+              outcome: {
+                type: 'string', enum: ['fixed', 'wont-fix', 'question'],
+                description: 'What you did about the thread. Omit for a plain answer.',
+              },
             },
           },
         },
+        summary: { type: 'string', description: 'A short Markdown summary of this round for the reviewer, at most 4000 characters' },
+      },
+    },
+  },
+  {
+    name: 'close_review',
+    description: 'End a review from the agent side, for example when the user asks you to stop. It never approves the work. If the reviewer already closed it, returns their verdict.',
+    inputSchema: {
+      type: 'object',
+      required: ['reviewId'],
+      properties: {
+        reviewId: { type: 'string', description: 'Review ID' },
+        note: { type: 'string', description: 'A short note for the reviewer, at most 4000 characters' },
       },
     },
   },
 ] as const;
 
+/** What the agent should do once a review is closed, by who closed it and the reviewer's verdict. */
+const CLOSED_HINTS: Record<Verdict, string> = {
+  approved: 'The reviewer approved. Report to the user and stop; do not commit unless the user asks.',
+  'approved-commit': 'The reviewer approved and asks you to commit the reviewed changes. Commit them, then stop.',
+  dismissed: 'The reviewer closed the review without approving. Stop; change nothing else unless the user asks.',
+};
+
+function closedHint(closed: ClosedResult): string {
+  if (closed.closedBy === 'agent') return 'This review was closed from the agent side.';
+  const hint = closed.verdict ? CLOSED_HINTS[closed.verdict] : 'The review is closed. Stop.';
+  return closed.note ? `${hint} Their note: see note.` : hint;
+}
+
 function parseReplies(raw: unknown): AgentReplyInput[] {
-  if (!Array.isArray(raw)) throw new Error('replies must be an array of { commentId, text }');
+  if (!Array.isArray(raw)) throw new Error('replies must be an array of { commentId, text, outcome? }');
   return raw.map((entry) => {
     if (!isRecord(entry) || !isNonemptyString(entry.commentId) || typeof entry.text !== 'string' || !entry.text.trim()) {
       throw new Error('Each reply must include commentId and nonempty text');
     }
-    return { commentId: entry.commentId, text: entry.text };
+    const { outcome } = entry;
+    if (outcome !== undefined && !isReplyOutcome(outcome)) throw new Error('outcome must be fixed, wont-fix or question');
+    return { commentId: entry.commentId, text: entry.text, ...(outcome === undefined ? {} : { outcome }) };
   });
 }
 
@@ -156,12 +193,28 @@ function optionalBoolean(raw: unknown, name: string, fallback: boolean): boolean
   return raw;
 }
 
+function optionalString(raw: unknown, name: string): string | undefined {
+  if (raw !== undefined && typeof raw !== 'string') throw new Error(`${name} must be a string`);
+  return raw;
+}
+
+/** The range asked for with base and head; none without base. */
+function targetArgument(args: Record<string, unknown>): CompareTarget | undefined {
+  const base = optionalString(args.base, 'base');
+  const head = optionalString(args.head, 'head');
+  if (base === undefined) {
+    if (head !== undefined) throw new Error('head needs base');
+    return undefined;
+  }
+  return { mode: 'branch', base, ...(head === undefined ? {} : { head }) };
+}
+
 function pathArgument(raw: unknown): string {
   return typeof raw === 'string' && raw.trim() ? raw : '.';
 }
 
-/** What the agent should do after start_review, in one or two short sentences. */
-function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>): string {
+/** What the agent should do after start_review, in a few short sentences. */
+function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>, requested: CompareTarget | undefined): string {
   const steps: string[] = [];
   if (!joined.url) {
     steps.push('The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link.');
@@ -169,6 +222,9 @@ function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>): string {
     steps.push('The review is open in the user\'s browser.');
   } else {
     steps.push('The browser did not open: share url with the user.');
+  }
+  if (joined.targetMismatch && requested) {
+    steps.push(`Review ${joined.reviewId} compares ${describeTarget(joined.target, joined.branch)}, not ${describeTarget(requested, joined.branch)}. Ask the reviewer to switch it, or start another with new: true.`);
   }
   steps.push(joined.activeBatchId
     ? 'A feedback batch is waiting: call wait_for_feedback to receive it.'
@@ -235,11 +291,13 @@ export function createMcpHandler(
         let payload: unknown;
         if (name === 'start_review') {
           // The agent token stays in the private binding file, as with the CLI; the model only needs the ID and URL.
+          const target = targetArgument(args);
           const joined = await client.join(pathArgument(args.path), {
             forceNew: optionalBoolean(args.new, 'new', false), open: optionalBoolean(args.openBrowser, 'openBrowser', true),
+            ...(target ? { target } : {}),
           });
           const { reviewId, reused, url, browser, activeBatchId } = joined;
-          payload = { reviewId, reused, url, browser, activeBatchId, next: nextStep(joined) };
+          payload = { reviewId, reused, url, browser, activeBatchId, target: joined.target, next: nextStep(joined, target) };
         } else if (name === 'list_reviews') {
           payload = { reviews: await client.list({ path: pathArgument(args.path), all: optionalBoolean(args.all, 'all', false) }) };
         } else if (name === 'open_review') {
@@ -265,13 +323,19 @@ export function createMcpHandler(
           } else if (res.kind === 'superseded') {
             payload = { ...res, hint: 'A newer wait_for_feedback call on this review took over. Stop waiting here; do not call it again for this wait.' };
           } else {
-            payload = res;
+            payload = { ...res, hint: closedHint(res) };
           }
         } else if (name === 'submit_replies') {
           if (!isNonemptyString(args.reviewId) || !isNonemptyString(args.batchId)) {
             throw new Error('reviewId and batchId are required');
           }
-          payload = await client.submit(args.reviewId, args.batchId, parseReplies(args.replies));
+          const replies = parseReplies(args.replies);
+          payload = await client.submit(args.reviewId, args.batchId, replies, optionalString(args.summary, 'summary'));
+        } else if (name === 'close_review') {
+          if (!isNonemptyString(args.reviewId)) throw new Error('reviewId is required');
+          // The agent may end a review but never approve it: a verdict is refused, not ignored.
+          if ('verdict' in args) throw new Error('The agent cannot give a verdict');
+          payload = await client.close(args.reviewId, optionalString(args.note, 'note'));
         } else {
           return err(-32602, `Unknown tool: ${name}`);
         }

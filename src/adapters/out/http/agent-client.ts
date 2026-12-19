@@ -1,5 +1,5 @@
-import type { AgentReview } from '../../../contracts/http/agent-contract';
-import { isAgentClosed, isAgentPublication, isAgentReview } from '../../../contracts/http/agent-value';
+import type { AgentReview, Verdict } from '../../../contracts/http/agent-contract';
+import { isAgentClosure, isAgentPublication, isAgentReview, isAgentTarget } from '../../../contracts/http/agent-value';
 import type { NewComment, Query } from '../../../contracts/http/review-contract';
 import { isComment } from '../../../contracts/review-value';
 import { call } from './api';
@@ -19,8 +19,8 @@ export function createAgentClient(reviewId: string, token: string, base: Session
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   }
-  const path = (repo: string, resource: string, q: Query) =>
-    `/api/repos/${encodeURIComponent(repo)}/${resource}?mode=${q.mode}${q.base ? `&base=${encodeURIComponent(q.base)}` : ''}${q.head ? `&head=${encodeURIComponent(q.head)}` : ''}&review=${review}`;
+  // The review's own target decides the range, so the page's query is not sent.
+  const path = (repo: string, resource: string, _q: Query) => `/api/repos/${encodeURIComponent(repo)}/${resource}?review=${review}`;
   const client: SessionClient = {
     ...base,
     // An agent review shows a captured patch; the working tree may have moved on, so its lines cannot fill gaps.
@@ -48,7 +48,8 @@ export function createAgentClient(reviewId: string, token: string, base: Session
       throw error instanceof ReviewHttpError && error.status === 403 ? new ReviewHttpError(missingReviewerToken(reviewId), 403, error.code) : error;
     }),
     send: (ids: string[]) => request(`${root}/send`, isAgentPublication, 'POST', { ids }),
-    close: () => request(`${root}/close`, isAgentClosed, 'POST', {}),
+    close: (input: { verdict: Verdict; note?: string }) => request(`${root}/close`, isAgentClosure, 'POST', input),
+    setTarget: (target: Query) => request(`${root}/target`, isAgentTarget, 'POST', target),
   };
 }
 export type AgentClient = ReturnType<typeof createAgentClient>;

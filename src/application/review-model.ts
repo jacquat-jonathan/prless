@@ -1,7 +1,7 @@
-import type { Comment, FileDiff, Mode } from '../domain/types';
+import type { Comment, CompareTarget, FileDiff } from '../domain/types';
 
 export type RepoInfo = { id: string; path: string; name: string };
-export type Query = { mode: Mode; base?: string; head?: string };
+export type Query = CompareTarget;
 export type DiffResponse = { files: FileDiff[]; comments: Comment[]; viewed: Record<string, string>; branch: string };
 export type StackLayer = { name: string; base: string; commits: number; current: boolean };
 export type Branches = { local: string[]; remote: string[]; defaultBase: string | null; stack?: StackLayer[] };

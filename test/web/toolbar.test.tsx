@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
-import { Toolbar } from '../../src/adapters/in/preact/components/Toolbar';
+import { CompareBar, Toolbar } from '../../src/adapters/in/preact/components/Toolbar';
 
 afterEach(cleanup);
 
@@ -122,4 +122,29 @@ it('shows the repository name read-only instead of the picker in an agent review
   expect(screen.queryByRole('combobox', { name: 'Repo' })).toBeNull();
   const name = screen.getByText('checkout');
   expect(name.getAttribute('title')).toBe('/repos/checkout');
+});
+
+it('locks the comparison but keeps refresh when the range cannot change', () => {
+  const onQuery = vi.fn(); const onRefresh = vi.fn();
+  const reason = 'The agent is working on a batch; the compared range can change once it answers.';
+  render(
+    <CompareBar
+      branch="feature" query={{ mode: 'branch', base: 'main' }} branches={{ local: ['main', 'feature'], remote: [], defaultBase: 'main' }}
+      onQuery={onQuery} onRefresh={onRefresh} disabled lockedReason={reason}
+    />,
+  );
+  for (const control of [
+    screen.getByRole('button', { name: 'Uncommitted vs HEAD' }), screen.getByRole('button', { name: 'Branch vs base' }),
+    screen.getByRole('combobox', { name: 'Base' }),
+  ]) {
+    expect((control as HTMLButtonElement).disabled, control.textContent ?? '').toBe(true);
+    expect(control.getAttribute('title')).toBe(reason);
+    fireEvent.click(control);
+  }
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(onQuery).not.toHaveBeenCalled();
+  const refresh = screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement;
+  expect(refresh.disabled).toBe(false);
+  fireEvent.click(refresh);
+  expect(onRefresh).toHaveBeenCalledOnce();
 });

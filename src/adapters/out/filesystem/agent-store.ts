@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentReviewStorage } from '../../../application/agent-review';
-import { decodeAgentReview } from './agent-json';
+import { decodeAgentReview, encodeAgentReview } from './agent-json';
 
 export async function writePrivateFile(path: string, data: unknown) {
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -26,7 +26,7 @@ export function createAgentReviewStorage(dataDir: string): AgentReviewStorage {
       }
     },
     async save(review) {
-      const stored = { version: 2, ...review };
+      const stored = encodeAgentReview(review);
       decodeAgentReview(JSON.stringify(stored), review.id);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await writePrivateFile(join(directory, `${review.id}.json`), stored);

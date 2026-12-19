@@ -1,5 +1,6 @@
 import type {
-  AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentStatus, AgentSubmission, AgentWait,
+  AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentRound, AgentStatus, AgentSubmission, AgentWait, Closure,
+  CompareTarget,
 } from './agent-contract';
 import { isComment, isNonemptyString, isRecord } from '../review-value';
 
@@ -19,34 +20,82 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** The shape of a compare target; whether it is a valid range is the domain's call. */
+export function decodeTarget(value: unknown): CompareTarget | undefined {
+  if (!isRecord(value) || typeof value.mode !== 'string') return;
+  const { mode, base, head } = value;
+  if ((base !== undefined && typeof base !== 'string') || (head !== undefined && typeof head !== 'string')) return;
+  return { mode, ...(base === undefined ? {} : { base }), ...(head === undefined ? {} : { head }) } as CompareTarget;
+}
+
+/** A target as the server reports it: a known mode, a base exactly in branch mode, nonempty refs. */
+function isTarget(value: unknown): value is CompareTarget {
+  const target = decodeTarget(value);
+  if (!target || (target.mode !== 'uncommitted' && target.mode !== 'branch')) return false;
+  const { base, head } = target;
+  return (target.mode === 'branch' ? isNonemptyString(base) : base === undefined) && (head === undefined || isNonemptyString(head));
+}
+
+const OUTCOME_VALUES: readonly unknown[] = ['fixed', 'wont-fix', 'question'];
+/** An outcome is optional; when present it is one of the three. */
+function isOptionalOutcome(value: unknown): boolean {
+  return value === undefined || OUTCOME_VALUES.includes(value);
+}
+
+const VERDICT_VALUES: readonly unknown[] = ['approved', 'approved-commit', 'dismissed'];
+/** Who closed a review and the verdict: the reviewer gives one or none (an older closure), the agent never. */
+function isCloser(by: unknown, verdict: unknown): boolean {
+  return (by === 'reviewer' && (verdict === null || VERDICT_VALUES.includes(verdict))) || (by === 'agent' && verdict === null);
+}
+
+function isClosure(value: unknown): value is Closure {
+  if (!isRecord(value)) return false;
+  const { by, verdict, note, at } = value;
+  return isCloser(by, verdict) && (note === null || typeof note === 'string') && (at === null || isTime(at));
+}
+
+export function isAgentTarget(value: unknown): value is { target: CompareTarget } {
+  return isRecord(value) && isTarget(value.target);
+}
+
 function isRevision(value: unknown): value is AgentRevision {
   return isRecord(value) && isAgentId(value.id) && isNonemptyString(value.branch) && isTime(value.capturedAt);
 }
 
 function isReply(value: unknown): value is AgentReply {
   return isRecord(value) && value.author === 'agent' && isAgentId(value.id) && isAgentId(value.commentId)
-    && isAgentId(value.batchId) && isAgentId(value.revisionId) && isNonemptyString(value.text);
+    && isAgentId(value.batchId) && isAgentId(value.revisionId) && isNonemptyString(value.text) && isOptionalOutcome(value.outcome);
+}
+
+function isRound(value: unknown): value is AgentRound {
+  return isRecord(value) && isAgentId(value.batchId) && Number.isSafeInteger(value.number) && (value.number as number) >= 1
+    && isAgentId(value.sentRevisionId) && (value.submittedRevisionId === null || isAgentId(value.submittedRevisionId))
+    && (value.summary === null || typeof value.summary === 'string');
 }
 
 export function isAgentReview(value: unknown): value is AgentReview {
   return isRecord(value) && isAgentId(value.id) && isNonemptyString(value.repoId) && typeof value.closed === 'boolean'
+    && (value.closure === null || isClosure(value.closure)) && value.closed === (value.closure !== null) && isTarget(value.target)
     && (value.activeBatchId === null || isAgentId(value.activeBatchId))
     && Array.isArray(value.revisions) && value.revisions.every(isRevision)
-    && Array.isArray(value.replies) && value.replies.every(isReply);
+    && Array.isArray(value.replies) && value.replies.every(isReply)
+    && Array.isArray(value.rounds) && value.rounds.every(isRound);
 }
 
 export function isAgentPublication(value: unknown): value is { batchId: string; revisionId: string } {
   return isRecord(value) && isAgentId(value.batchId) && isAgentId(value.revisionId);
 }
 
-export function isAgentClosed(value: unknown): value is { closed: true } {
-  return isRecord(value) && value.closed === true;
+/** The answer to closing a review: the closure it now has, which is an earlier one when it was already closed. */
+export function isAgentClosure(value: unknown): value is { closed: true; closure: Closure } {
+  return isRecord(value) && value.closed === true && isClosure(value.closure);
 }
 
 export function isAgentJoin(value: unknown): value is AgentJoin {
   return isRecord(value) && isAgentId(value.reviewId) && isAgentToken(value.agentToken)
     && typeof value.url === 'string' && URL.canParse(value.url)
-    && isNonemptyString(value.repoId) && isNonemptyString(value.repoPath);
+    && isNonemptyString(value.repoId) && isNonemptyString(value.repoPath)
+    && isTarget(value.target) && isNonemptyString(value.branch);
 }
 
 export function isAgentReviewerLink(value: unknown): value is AgentReviewerLink {
@@ -58,19 +107,23 @@ export function isAgentStatus(value: unknown): value is AgentStatus {
     && isNonemptyString(value.repoPath) && isNonemptyString(value.branch)
     && isTime(value.createdAt) && isTime(value.updatedAt) && typeof value.closed === 'boolean'
     && (value.activeBatchId === null || isAgentId(value.activeBatchId)) && typeof value.batchDelivered === 'boolean'
-    && isCount(value.rounds) && isCount(value.openComments) && typeof value.reviewerConnected === 'boolean';
+    && isCount(value.rounds) && isCount(value.openComments) && typeof value.reviewerConnected === 'boolean'
+    && isTarget(value.target);
 }
 
 function isThread(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.every(entry => isRecord(entry)
-    && (entry.author === 'reviewer' || entry.author === 'agent') && typeof entry.text === 'string'));
+    && (entry.author === 'reviewer' || entry.author === 'agent') && typeof entry.text === 'string' && isOptionalOutcome(entry.outcome)));
 }
 
 export function isAgentWait(value: unknown): value is AgentWait {
   if (!isRecord(value)) return false;
   if (value.kind === 'pending') return true;
   if (!isAgentId(value.reviewId)) return false;
-  if (value.kind === 'closed' || value.kind === 'superseded') return true;
+  if (value.kind === 'closed') {
+    return isCloser(value.closedBy, value.verdict) && (value.note === null || typeof value.note === 'string');
+  }
+  if (value.kind === 'superseded') return true;
   const { batch } = value;
   return value.kind === 'batch' && isRecord(batch) && isAgentId(batch.id) && isAgentId(batch.revisionId)
     && Array.isArray(batch.comments) && batch.comments.every(comment => isComment(comment) && isThread((comment as { thread?: unknown }).thread));
@@ -78,5 +131,6 @@ export function isAgentWait(value: unknown): value is AgentWait {
 
 export function isAgentSubmission(value: unknown): value is AgentSubmission {
   return isRecord(value) && value.kind === 'submitted' && isAgentId(value.reviewId)
-    && isAgentId(value.batchId) && isAgentId(value.revisionId);
+    && isAgentId(value.batchId) && isAgentId(value.revisionId)
+    && (value.warning === undefined || isNonemptyString(value.warning));
 }

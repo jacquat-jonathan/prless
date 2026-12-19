@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { createAgentReviews } from '../../../application/agent-review';
-import { AgentReviewError } from '../../../domain/agent-review';
+import { AgentReviewError, isReplyOutcome } from '../../../domain/agent-review';
 import type { CommentStatusAction } from '../../../domain/comment';
 import type { AgentReplyInput } from '../../../contracts/http/agent-contract';
 import { resolve } from 'node:path';
 import { decodeCommentInput, isRecord } from '../../../contracts/review-value';
+import { decodeTarget } from '../../../contracts/http/agent-value';
+import type { CompareTarget, Verdict } from '../../../domain/types';
 
 type AgentReviews = ReturnType<typeof createAgentReviews>;
 type Dependencies = {
@@ -35,12 +37,25 @@ function stringList(value: unknown): string[] {
   return value;
 }
 
+/** Replies in the old `{ commentId, text }` shape stay valid; an outcome, when given, must be one of the three. */
 function parseReplies(value: unknown): AgentReplyInput[] {
   if (!Array.isArray(value)) throw new AgentReviewError('invalid', 'replies must be an array');
   return value.map(entry => {
-    const { commentId, text } = object(entry);
-    return { commentId: requiredString(commentId, 'commentId'), text: requiredString(text, 'Reply text') };
+    const { commentId, text, outcome } = object(entry);
+    if (outcome !== undefined && !isReplyOutcome(outcome)) throw new AgentReviewError('invalid', 'outcome must be fixed, wont-fix or question');
+    return { commentId: requiredString(commentId, 'commentId'), text: requiredString(text, 'Reply text'), ...(outcome === undefined ? {} : { outcome }) };
   });
+}
+
+function optionalString(value: unknown, field: string): string | undefined {
+  if (value !== undefined && typeof value !== 'string') throw new AgentReviewError('invalid', `${field} must be a string`);
+  return value;
+}
+
+function target(value: unknown): CompareTarget {
+  const decoded = decodeTarget(value);
+  if (!decoded) throw new AgentReviewError('invalid', 'target must be { mode, base?, head? }');
+  return decoded;
 }
 
 const reviewerActions = { resolved: 'resolve', open: 'reopen' } satisfies Record<string, CommentStatusAction>;
@@ -63,16 +78,17 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       const { method } = request;
       const path = url.pathname;
       response.setHeader('cache-control', 'no-store');
-      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 2, pid: process.pid });
+      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 3, pid: process.pid });
       if (method === 'POST' && path === '/api/agent/reviews') {
-        const { path: supplied } = object(await readBody(request));
+        const { path: supplied, target: requested } = object(await readBody(request));
         const repoPath = await checkoutRoot(resolve(requiredString(supplied, 'Repository path')));
         const repoId = await registerRepo(repoPath);
-        const { agentToken, reviewerToken, reviewId } = await reviews.join(repoId, repoPath);
+        const joined = await reviews.join(repoId, repoPath, requested === undefined ? undefined : target(requested));
+        const { agentToken, reviewerToken, reviewId } = joined;
         const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken);
-        return send(response, 201, { reviewId, url, agentToken, repoId, repoPath });
+        return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|status|reviewer-link))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
       const [, id, action] = match;
       const bearer = token(request);
@@ -88,10 +104,22 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
         const { ids } = object(await readBody(request));
         return send(response, 200, await reviews.send(id, bearer, stringList(ids)));
       }
-      if (action === 'close') return send(response, 200, await reviews.close(id, bearer));
+      if (action === 'target') return send(response, 200, await reviews.setTarget(id, bearer, target(await readBody(request))));
+      if (action === 'close') {
+        // The verdict is checked by the service; the agent has its own route, without one.
+        const { verdict, note } = object(await readBody(request));
+        return send(response, 200, await reviews.close(id, bearer, { verdict: verdict as Verdict, note: optionalString(note, 'note') }));
+      }
+      if (action === 'agent-close') {
+        // The agent may end a review but can never approve it: a verdict is refused, not ignored.
+        const body = object(await readBody(request));
+        if ('verdict' in body) throw new AgentReviewError('invalid', 'The agent cannot give a verdict');
+        return send(response, 200, await reviews.closeByAgent(id, bearer, { note: optionalString(body.note, 'note') }));
+      }
       if (action === 'submit') {
-        const { batchId, replies } = object(await readBody(request));
-        return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), parseReplies(replies)));
+        const { batchId, replies, summary } = object(await readBody(request));
+        const input = { replies: parseReplies(replies), summary: optionalString(summary, 'summary') };
+        return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), input));
       }
       if (action !== 'wait') throw new AgentReviewError('missing', 'Unknown agent route');
       const lifetime = new AbortController();
@@ -109,18 +137,8 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       await reviews.checkRepo(id, bearer, repoId);
       response.setHeader('cache-control', 'no-store');
       const { method } = request;
-      if (method === 'GET' && rest === 'diff') {
-        const params = new URL(request.url ?? '/', 'http://localhost').searchParams;
-        const mode = params.get('mode') ?? 'uncommitted';
-        const base = params.get('base') ?? undefined;
-        const head = params.get('head') ?? undefined;
-        if (mode !== 'uncommitted' && mode !== 'branch') throw new AgentReviewError('invalid', 'Unknown review mode');
-        if (mode === 'branch' && !base) throw new AgentReviewError('invalid', 'A base branch is required in branch mode');
-        const query = mode === 'branch'
-          ? (head ? { mode: 'branch' as const, base: base!, head } : { mode: 'branch' as const, base: base! })
-          : (head ? { mode: 'uncommitted' as const, head } : { mode: 'uncommitted' as const });
-        return send(response, 200, await reviews.snapshot(id, bearer, query));
-      }
+      // The review's target decides the range; the page's mode, base or head in the URL are ignored.
+      if (method === 'GET' && rest === 'diff') return send(response, 200, await reviews.snapshot(id, bearer));
       if (method === 'POST' && rest === 'comments') {
         const input = decodeCommentInput(object(await readBody(request)));
         if (!input?.text.trim()) throw new AgentReviewError('invalid', 'Invalid comment scope, text or location');

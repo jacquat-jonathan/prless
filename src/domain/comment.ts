@@ -1,4 +1,4 @@
-import type { Comment, CommentStatus } from './types';
+import type { Comment, CommentStatus, ReplyOutcome } from './types';
 
 export type CommentInput = Pick<Comment, 'scope' | 'text' | 'anchor' | 'path' | 'parentId'>;
 
@@ -24,13 +24,14 @@ export function createComment(input: CommentInput, identity: Pick<Comment, 'id' 
   return { ...input, ...identity, status: 'open', outdated: false };
 }
 
-export type ThreadEntry = { author: 'reviewer' | 'agent'; text: string };
+/** An agent entry carries the outcome its answer was given with, when it had one. */
+export type ThreadEntry = { author: 'reviewer' | 'agent'; text: string; outcome?: ReplyOutcome };
 
 /** What came before a reply in its thread, oldest first: each earlier comment, then the agent's answers to it. */
 export function threadBefore(
   comment: Comment,
   comments: Comment[],
-  answers: { commentId: string; text: string }[] = [],
+  answers: { commentId: string; text: string; outcome?: ReplyOutcome }[] = [],
 ): ThreadEntry[] {
   const byId = new Map(comments.map((c) => [c.id, c]));
   const chain: Comment[] = [];
@@ -42,7 +43,8 @@ export function threadBefore(
   }
   return chain.flatMap((c) => [
     { author: 'reviewer' as const, text: c.text },
-    ...answers.filter((a) => a.commentId === c.id).map((a) => ({ author: 'agent' as const, text: a.text })),
+    ...answers.filter((a) => a.commentId === c.id)
+      .map((a) => ({ author: 'agent' as const, text: a.text, ...(a.outcome ? { outcome: a.outcome } : {}) })),
   ]);
 }
 

@@ -8,22 +8,81 @@ import type { Comment } from '../src/domain/types';
 import { decodeAgentReview } from '../src/adapters/out/filesystem/agent-json';
 import { createAgentReviewStorage } from '../src/adapters/out/filesystem/agent-store';
 
+/** A review as a version 3 file holds it. */
+const v3 = (review: ReviewSession) => ({ version: 3, ...review });
+
+/** A review as a version 1 or 2 file held it: closed instead of a closure, and no targets, commits, outcomes or summaries. */
+function legacy(review: ReviewSession, version: 1 | 2) {
+  const { closure, target: _target, revisions, batches, replies, reviewerDigests, ...rest } = review;
+  const digests = version === 1 ? { reviewerDigest: reviewerDigests[0] } : { reviewerDigests };
+  const plain = <T extends { outcome?: unknown }>({ outcome: _outcome, ...reply }: T) => reply;
+  return {
+    version, ...rest, ...digests, closed: closure !== null,
+    revisions: revisions.map(({ target: _revisionTarget, commits: _commits, ...revision }) => revision),
+    batches: batches.map(({ target: _batchTarget, submission, ...batch }) => ({
+      ...batch,
+      ...(submission ? { submission: { revisionId: submission.revisionId, replies: submission.replies.map(plain) } } : {}),
+    })),
+    replies: replies.map(plain),
+  };
+}
+
+/** What a version 1 or 2 file loads as. */
+function upgraded(review: ReviewSession, version: 1 | 2): ReviewSession {
+  const uncommitted = { mode: 'uncommitted' as const };
+  const plain = <T extends { outcome?: unknown }>({ outcome: _outcome, ...reply }: T) => reply;
+  return {
+    ...review,
+    reviewerDigests: version === 1 ? review.reviewerDigests.slice(0, 1) : review.reviewerDigests,
+    closure: review.closure && { by: 'reviewer', verdict: null, note: null, at: null },
+    target: uncommitted,
+    revisions: review.revisions.map(({ commits: _commits, ...revision }) => ({ ...revision, target: uncommitted })),
+    batches: review.batches.map(({ submission, ...batch }) => ({
+      ...batch, target: uncommitted,
+      ...(submission ? { submission: { revisionId: submission.revisionId, replies: submission.replies.map(plain) } } : {}),
+    })),
+    replies: review.replies.map(plain),
+  };
+}
+
+/** A review with every field version 3 adds: branch targets, commits, a closure, outcomes and a summary. */
+function richFixture(): ReviewSession {
+  const review = fixture();
+  const target = { mode: 'branch' as const, base: 'main', head: 'layer-2' };
+  const [submission] = review.batches.map(batch => batch.submission!);
+  const outcome = 'fixed' as const;
+  return {
+    ...review,
+    target,
+    closure: { by: 'reviewer', verdict: 'approved-commit', note: 'Squash first', at: '2026-01-02T00:00:00.000Z' },
+    revisions: review.revisions.map(revision => ({ ...revision, target, commits: { base: 'c'.repeat(64), tip: null } })),
+    batches: review.batches.map(batch => ({
+      ...batch, target,
+      submission: { ...submission, summary: 'Renamed the helper.', replies: submission.replies.map(reply => ({ ...reply, outcome })) },
+    })),
+    replies: review.replies.map(reply => ({ ...reply, outcome })),
+  };
+}
+
 function fixture(): ReviewSession {
   const timestamp = '2026-01-01T00:00:00.000Z';
   const comment: Comment = {
     id: randomUUID(), scope: 'overall', status: 'answered', text: 'Please revise', createdAt: timestamp, outdated: false,
   };
-  const initial = { id: randomUUID(), branch: 'main', capturedAt: timestamp, patch: 'original patch' };
+  const initial = {
+    id: randomUUID(), branch: 'main', capturedAt: timestamp, patch: 'original patch',
+    target: { mode: 'uncommitted' as const }, commits: { base: 'a'.repeat(40), tip: 'b'.repeat(40) },
+  };
   const submitted = { ...initial, id: randomUUID(), patch: 'updated checkout' };
   const reply = { commentId: comment.id, text: 'Revised' };
   const batch = {
-    id: randomUUID(), revisionId: initial.id, comments: [{ ...comment, status: 'open' as const }],
+    id: randomUUID(), revisionId: initial.id, target: { mode: 'uncommitted' as const }, comments: [{ ...comment, status: 'open' as const }],
     versions: { [comment.id]: 2 }, delivered: true, submission: { revisionId: submitted.id, replies: [reply] },
   };
   return {
     id: randomUUID(), repoId: 'repo', repoPath: '/repo',
-    agentDigest: 'a'.repeat(64), reviewerDigests: ['b'.repeat(64), 'c'.repeat(64)], closed: false,
-    comments: [comment], viewed: { 'file.txt': 'hash' }, versions: { [comment.id]: 3 },
+    agentDigest: 'a'.repeat(64), reviewerDigests: ['b'.repeat(64), 'c'.repeat(64)], closure: null,
+    target: { mode: 'uncommitted' }, comments: [comment], viewed: { 'file.txt': 'hash' }, versions: { [comment.id]: 3 },
     revisions: [initial, submitted], batches: [batch],
     replies: [{ ...reply, id: randomUUID(), batchId: batch.id, revisionId: submitted.id, author: 'agent' }],
   };
@@ -39,7 +98,11 @@ it('round-trips an answered review with private permissions', async () => {
     expect(await store.load(review.id)).toEqual(review);
     const file = join(dataDir, 'agent-reviews', `${review.id}.json`);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(2);
+    expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(3);
+    const rich = richFixture();
+    await store.save(rich);
+    expect(await store.load(rich.id)).toEqual(rich);
+    expect(JSON.parse(await readFile(join(dataDir, 'agent-reviews', `${rich.id}.json`), 'utf8'))).toEqual(v3(rich));
     expect(await store.load('../server')).toBeUndefined();
   } finally {
     await rm(dataDir, { recursive: true, force: true });
@@ -54,7 +117,7 @@ it('preserves the original corrupt file and rejects a mismatched identity', asyn
     const file = join(directory, `${review.id}.json`);
     await mkdir(directory);
     const store = createAgentReviewStorage(dataDir);
-    for (const contents of ['{ broken', JSON.stringify({ version: 2, ...review, id: randomUUID() })]) {
+    for (const contents of ['{ broken', JSON.stringify({ ...v3(review), id: randomUUID() })]) {
       await writeFile(file, contents, { mode: 0o600 });
       await expect(store.load(review.id)).rejects.toThrow('The original file was preserved.');
       expect(await readFile(file, 'utf8')).toBe(contents);
@@ -66,7 +129,9 @@ it('preserves the original corrupt file and rejects a mismatched identity', asyn
 
 it('rejects unsupported schemas and inconsistent batch, reply and revision references', () => {
   const review = fixture();
-  expect(() => decodeAgentReview(JSON.stringify({ ...review, version: 3 }), review.id)).toThrow('unsupported version');
+  for (const version of [0, 4, '3', undefined]) {
+    expect(() => decodeAgentReview(JSON.stringify({ ...review, version }), review.id)).toThrow('unsupported version');
+  }
   for (const changed of [
     { agentDigest: 'visible credential' },
     { versions: {} },
@@ -80,7 +145,7 @@ it('rejects unsupported schemas and inconsistent batch, reply and revision refer
     { replies: [{ ...review.replies[0], revisionId: randomUUID() }] },
     { replies: [{ ...review.replies[0], author: 'reviewer' }] },
   ]) {
-    expect(() => decodeAgentReview(JSON.stringify({ version: 2, ...review, ...changed }), review.id))
+    expect(() => decodeAgentReview(JSON.stringify({ ...v3(review), ...changed }), review.id))
       .toThrow('invalid format');
   }
 });
@@ -97,7 +162,7 @@ it('preserves invalid batch or reply history and loads a submitted batch followe
       anchor: { path: 'file.txt', side: 'new', startLine: 1, endLine: 1, code: ['line'] },
     };
     const pending = {
-      id: randomUUID(), revisionId: newRevision.id, comments: [pendingComment],
+      id: randomUUID(), revisionId: newRevision.id, target: { mode: 'uncommitted' as const }, comments: [pendingComment],
       versions: { [pendingComment.id]: 2 }, delivered: false,
     };
     const valid: ReviewSession = {
@@ -137,7 +202,7 @@ it('preserves invalid batch or reply history and loads a submitted batch followe
       { comments: valid.comments.map(comment => comment.id === pendingComment.id ? { ...comment, anchor: undefined } : comment) },
       { batches: [submitted, { ...pending, comments: [{ ...pendingComment, anchor: undefined }] }] },
     ]) {
-      const raw = JSON.stringify({ version: 2, ...valid, ...changed });
+      const raw = JSON.stringify({ ...v3(valid), ...changed });
       await writeFile(file, raw);
       await expect(store.load(review.id)).rejects.toThrow('The original file was preserved.');
       expect(await readFile(file, 'utf8')).toBe(raw);
@@ -147,44 +212,121 @@ it('preserves invalid batch or reply history and loads a submitted batch followe
   }
 });
 
-it('loads a version 1 review with its single reviewer digest and saves it as version 2', async () => {
+it.each([1, 2] as const)('loads a version %i review with uncommitted targets and no commits, and saves it as version 3', async version => {
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-upgrade-'));
   try {
-    const { reviewerDigests: _digests, ...review } = fixture();
-    const legacy = { version: 1, ...review, reviewerDigest: 'd'.repeat(64) };
-    const upgraded: ReviewSession = { ...review, reviewerDigests: ['d'.repeat(64)] };
-    expect(decodeAgentReview(JSON.stringify(legacy), review.id)).toEqual(upgraded);
     const directory = join(dataDir, 'agent-reviews');
-    const file = join(directory, `${review.id}.json`);
     await mkdir(directory);
-    await writeFile(file, JSON.stringify(legacy), { mode: 0o600 });
     const store = createAgentReviewStorage(dataDir);
-    const loaded = await store.load(review.id);
-    expect(loaded).toEqual(upgraded);
-    await store.save(loaded!);
-    const saved = JSON.parse(await readFile(file, 'utf8'));
-    expect(saved).toEqual({ version: 2, ...upgraded });
-    expect(saved).not.toHaveProperty('reviewerDigest');
-    expect(await store.load(review.id)).toEqual(upgraded);
+    for (const review of [fixture(), richFixture()]) {
+      const stored = legacy(review, version);
+      const expected = upgraded(review, version);
+      expect(expected.closure).toEqual(review.closure ? { by: 'reviewer', verdict: null, note: null, at: null } : null);
+      expect(decodeAgentReview(JSON.stringify(stored), review.id)).toEqual(expected);
+      const file = join(directory, `${review.id}.json`);
+      await writeFile(file, JSON.stringify(stored), { mode: 0o600 });
+      const loaded = await store.load(review.id);
+      expect(loaded).toEqual(expected);
+      expect(loaded!.revisions.every(revision => !('commits' in revision))).toBe(true);
+      await store.save(loaded!);
+      const saved = JSON.parse(await readFile(file, 'utf8'));
+      expect(saved).toEqual(v3(expected));
+      expect(saved).not.toHaveProperty('reviewerDigest');
+      expect(saved).not.toHaveProperty('closed');
+      expect(await store.load(review.id)).toEqual(expected);
+    }
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
 });
 
+it('rejects version 3 fields in an older file, an older field in version 3, and invalid targets, commits, closures, outcomes and summaries', () => {
+  const review = richFixture();
+  const [batch] = review.batches;
+  const submission = batch.submission!;
+  const [revision] = review.revisions;
+  const [reply] = review.replies;
+  const { closure: _closure, ...withoutClosure } = review;
+  const { target: _target, ...withoutTarget } = review;
+  const { target: _batchTarget, ...batchWithoutTarget } = batch;
+  const { target: _revisionTarget, ...revisionWithoutTarget } = revision;
+  expect(decodeAgentReview(JSON.stringify(v3(review)), review.id)).toEqual(review);
+  const bad = (changed: Record<string, unknown>) => ({ ...v3(review), ...changed });
+  const batches = (changed: Record<string, unknown>) => bad({ batches: [{ ...batch, ...changed }] });
+  const revisions = (changed: Record<string, unknown>) => bad({ revisions: [{ ...revision, ...changed }, review.revisions[1]] });
+  const answered = (changed: Record<string, unknown>, published: Record<string, unknown> = changed) => bad({
+    batches: [{ ...batch, submission: { ...submission, replies: [{ ...submission.replies[0], ...changed }] } }],
+    replies: [{ ...reply, ...published }],
+  });
+  const closure = (changed: Record<string, unknown>) => bad({ closure: { ...review.closure, ...changed } });
+  for (const stored of [
+    { ...v3(review), closed: true },
+    { ...v3(review), closed: false },
+    { ...legacy(review, 2), closure: null },
+    { ...legacy(review, 1), closure: review.closure },
+    { version: 3, ...withoutClosure },
+    { version: 3, ...withoutTarget },
+    bad({ target: { mode: 'branch' } }),
+    bad({ target: { mode: 'branch', base: '-main' } }),
+    bad({ target: { mode: 'branch', base: ' main' } }),
+    bad({ target: { mode: 'uncommitted', base: 'main' } }),
+    bad({ target: { mode: 'uncommitted', head: 7 } }),
+    bad({ target: { mode: 'staged' } }),
+    bad({ target: { mode: 'uncommitted', extra: true } }),
+    bad({ target: 'uncommitted' }),
+    bad({ batches: [batchWithoutTarget] }),
+    batches({ target: { mode: 'branch', base: '' } }),
+    bad({ revisions: [revisionWithoutTarget, review.revisions[1]] }),
+    revisions({ target: null }),
+    revisions({ commits: null }),
+    revisions({ commits: { base: 'a'.repeat(40) } }),
+    revisions({ commits: { base: 'a'.repeat(39), tip: null } }),
+    revisions({ commits: { base: null, tip: 'A'.repeat(40) } }),
+    revisions({ commits: { base: null, tip: 'a'.repeat(41) } }),
+    revisions({ commits: { base: 'HEAD', tip: null } }),
+    closure({ by: 'agent' }),
+    closure({ by: 'someone' }),
+    closure({ verdict: 'lgtm' }),
+    closure({ note: 3 }),
+    closure({ at: 'yesterday' }),
+    closure({ at: undefined }),
+    closure({ note: undefined }),
+    closure({ verdict: undefined }),
+    bad({ closure: 'closed' }),
+    answered({ outcome: 'done' }),
+    answered({ outcome: null }),
+    answered({ outcome: 'fixed' }, { outcome: 'question' }),
+    answered({ outcome: 'fixed' }, { outcome: undefined }),
+    answered({ outcome: undefined }, { outcome: 'fixed' }),
+    batches({ submission: { ...submission, summary: '' } }),
+    batches({ submission: { ...submission, summary: 'x'.repeat(4001) } }),
+    batches({ submission: { ...submission, summary: 7 } }),
+  ]) {
+    expect(() => decodeAgentReview(JSON.stringify(stored), review.id)).toThrow('invalid format');
+  }
+  const longest = { ...v3(review), batches: [{ ...batch, submission: { ...submission, summary: 'x'.repeat(4000) } }] };
+  expect(decodeAgentReview(JSON.stringify(longest), review.id).batches[0].submission?.summary).toHaveLength(4000);
+  const agentClosure = { by: 'agent', verdict: null, note: null, at: '2026-01-02T00:00:00.000Z' } as const;
+  expect(decodeAgentReview(JSON.stringify(bad({ closure: agentClosure })), review.id).closure).toEqual(agentClosure);
+  const legacyClosure = { by: 'reviewer', verdict: null, note: null, at: null } as const;
+  expect(decodeAgentReview(JSON.stringify(bad({ closure: legacyClosure })), review.id).closure).toEqual(legacyClosure);
+});
+
 it('rejects a reviewer digest list that is empty, malformed or mixed with the version 1 field', () => {
   const review = fixture();
-  const { reviewerDigests: _digests, ...withoutList } = review;
+  const current = v3(review);
+  const first = legacy(review, 1);
   for (const stored of [
-    { version: 2, ...review, reviewerDigests: [] },
-    { version: 2, ...review, reviewerDigests: ['b'.repeat(64), 'visible credential'] },
-    { version: 2, ...review, reviewerDigests: 'b'.repeat(64) },
-    { version: 2, ...withoutList },
-    { version: 2, ...review, reviewerDigest: 'b'.repeat(64) },
-    { version: 2, ...withoutList, reviewerDigest: 'b'.repeat(64) },
-    { version: 1, ...withoutList },
-    { version: 1, ...withoutList, reviewerDigest: 'visible credential' },
-    { version: 1, ...review },
-    { version: 1, ...review, reviewerDigest: 'b'.repeat(64) },
+    { ...current, reviewerDigests: [] },
+    { ...current, reviewerDigests: ['b'.repeat(64), 'visible credential'] },
+    { ...current, reviewerDigests: 'b'.repeat(64) },
+    { ...current, reviewerDigests: undefined },
+    { ...current, reviewerDigest: 'b'.repeat(64) },
+    { ...current, reviewerDigests: undefined, reviewerDigest: 'b'.repeat(64) },
+    { ...legacy(review, 2), reviewerDigest: 'b'.repeat(64) },
+    { ...first, reviewerDigest: undefined },
+    { ...first, reviewerDigest: 'visible credential' },
+    { ...first, reviewerDigests: review.reviewerDigests },
   ]) {
     expect(() => decodeAgentReview(JSON.stringify(stored), review.id)).toThrow('invalid format');
   }

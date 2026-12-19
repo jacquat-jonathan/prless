@@ -3,7 +3,7 @@ import { stat, readFile, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeTmpRepo } from './helpers/tmpRepo';
-import { getRawDiff, listBranches, currentBranch, assertGitRepo, readWorkingFile, ReviewerError } from '../src/adapters/out/git/git';
+import { captureDiff, getRawDiff, listBranches, currentBranch, assertGitRepo, readWorkingFile, ReviewerError } from '../src/adapters/out/git/git';
 import { symlink } from 'node:fs/promises';
 
 describe('getRawDiff', () => {
@@ -89,6 +89,86 @@ describe('getRawDiff', () => {
     const d = await getRawDiff(r.dir, 'uncommitted');
     expect(d).toContain('dir x/héllo wörld.txt');
     expect(d).toContain('dir x/neu ü.txt');
+  });
+});
+
+describe('captureDiff', () => {
+  const sha = async (repo: { git: (...args: string[]) => Promise<string> }, ref: string) => (await repo.git('rev-parse', ref)).trim();
+
+  it('names no commits in an unborn repository', async () => {
+    const repo = await makeTmpRepo({ 'a.txt': 'one\n' }, { commit: false });
+    const captured = await captureDiff(repo.dir, { mode: 'uncommitted' });
+    expect(captured.commits).toEqual({ base: null, tip: null });
+    expect(captured.patch).toContain('+one');
+  });
+
+  it('compares uncommitted changes from HEAD to HEAD plus the working tree', async () => {
+    const repo = await makeTmpRepo({ 'a.txt': 'one\n' });
+    await repo.write('a.txt', 'two\n');
+    const head = await sha(repo, 'HEAD');
+    expect(await captureDiff(repo.dir, { mode: 'uncommitted' })).toEqual({
+      patch: await getRawDiff(repo.dir, 'uncommitted'), commits: { base: head, tip: head },
+    });
+  });
+
+  it('starts a branch range at the merge-base, ends it at HEAD, and keeps a commit made on the branch', async () => {
+    const repo = await makeTmpRepo({ 'a.txt': 'one\n' });
+    const fork = await sha(repo, 'main');
+    await repo.git('checkout', '-q', '-b', 'feature');
+    await repo.write('b.txt', 'feature\n');
+    await repo.git('add', '-A');
+    await repo.git('commit', '-q', '-m', 'feature');
+    await repo.git('checkout', '-q', 'main');
+    await repo.write('a.txt', 'moved on\n');
+    await repo.git('commit', '-q', '-am', 'main moves');
+    await repo.git('checkout', '-q', 'feature');
+    await repo.write('c.txt', 'fix\n');
+    const before = await captureDiff(repo.dir, { mode: 'branch', base: 'main' });
+    expect(before.commits).toEqual({ base: fork, tip: await sha(repo, 'HEAD') });
+    expect(before.patch).toContain('+feature');
+    expect(before.patch).toContain('+fix');
+    expect(before.patch).not.toContain('moved on');
+
+    await repo.git('add', '-A');
+    await repo.git('commit', '-q', '-m', 'fix');
+    const after = await captureDiff(repo.dir, { mode: 'branch', base: 'main' });
+    expect(after.commits).toEqual({ base: fork, tip: await sha(repo, 'HEAD') });
+    expect(after.commits.tip).not.toBe(before.commits.tip);
+    expect(after.patch).toContain('+fix');
+    expect((await captureDiff(repo.dir, { mode: 'uncommitted' })).patch).not.toContain('+fix');
+
+    await repo.git('rebase', '-q', 'main');
+    const rebased = await captureDiff(repo.dir, { mode: 'branch', base: 'main' });
+    expect(rebased.commits.base).toBe(await sha(repo, 'main'));
+    expect(rebased.patch).toContain('+fix');
+  });
+
+  it('ends a range with a head at that ref and leaves the working tree out', async () => {
+    const repo = await makeTmpRepo({ 'a.txt': 'one\n' });
+    await repo.git('checkout', '-q', '-b', 'layer-1');
+    await repo.write('b.txt', 'layer\n');
+    await repo.git('add', '-A');
+    await repo.git('commit', '-q', '-m', 'layer');
+    await repo.git('checkout', '-q', '-b', 'layer-2');
+    await repo.write('b.txt', 'dirty\n');
+    const captured = await captureDiff(repo.dir, { mode: 'branch', base: 'main', head: 'layer-1' });
+    expect(captured.commits).toEqual({ base: await sha(repo, 'main'), tip: await sha(repo, 'layer-1') });
+    expect(captured.patch).toContain('+layer');
+    expect(captured.patch).not.toContain('dirty');
+    expect((await captureDiff(repo.dir, { mode: 'uncommitted', head: 'layer-1' })).commits)
+      .toEqual({ base: await sha(repo, 'layer-1'), tip: await sha(repo, 'HEAD') });
+  });
+
+  it('never passes a ref that starts with a dash to Git', async () => {
+    const repo = await makeTmpRepo({ 'a.txt': 'one\n' });
+    for (const target of [
+      { mode: 'branch' as const, base: '--output=x' },
+      { mode: 'branch' as const, base: 'main', head: '--output=x' },
+      { mode: 'uncommitted' as const, head: '-p' },
+    ]) {
+      await expect(captureDiff(repo.dir, target)).rejects.toThrow(/must not start with "-"/);
+    }
+    await expect(getRawDiff(repo.dir, 'branch', 'main', '--output=x')).rejects.toBeInstanceOf(ReviewerError);
   });
 });
 

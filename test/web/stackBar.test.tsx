@@ -88,4 +88,18 @@ describe('StackBar', () => {
     fireEvent.click(full);
     expect(onQuery).toHaveBeenCalledWith({ mode: 'branch', base: 'main' });
   });
+
+  it('locks every step and Alt+Arrow when the range cannot change', () => {
+    const onQuery = vi.fn();
+    render(<StackBar layers={layers} defaultBase="main" query={{ mode: 'branch', base: 'main' }} onQuery={onQuery} disabled lockedReason="Locked for now" />);
+    const steps = screen.getAllByRole('button');
+    expect(steps).toHaveLength(4);
+    for (const step of steps) {
+      expect((step as HTMLButtonElement).disabled).toBe(true);
+      expect(step.getAttribute('title')).toBe('Locked for now');
+    }
+    fireEvent.keyDown(document, { key: 'ArrowRight', altKey: true });
+    fireEvent.click(steps[0]);
+    expect(onQuery).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCommentCommand, changesCommentStatus, createComment, type CommentStatusAction } from '../../src/domain/comment';
+import { applyCommentCommand, changesCommentStatus, createComment, threadBefore, type CommentStatusAction } from '../../src/domain/comment';
 import type { Comment, CommentStatus } from '../../src/domain/types';
 
 const identity = { id: 'review-comment', createdAt: '2026-12-03T00:00:00.000Z' };
@@ -53,5 +53,23 @@ describe('comment commands', () => {
       '$type reports absence',
       (command) => expect(applyCommentCommand(undefined, command)).toEqual({ kind: 'missing' }),
     );
+  });
+});
+
+describe('threadBefore', () => {
+  it('carries the outcome of each agent answer, and none when the answer has none', () => {
+    const root = { ...comment('answered'), id: 'root', text: 'Rename it' };
+    const reply = { ...comment('open'), id: 'reply', text: 'Thanks', parentId: 'root' };
+    const thread = threadBefore(reply, [root, reply], [
+      { commentId: 'root', text: 'Which name?', outcome: 'question' },
+      { commentId: 'root', text: 'Renamed' },
+      { commentId: 'other', text: 'Elsewhere', outcome: 'fixed' },
+    ]);
+    expect(thread).toStrictEqual([
+      { author: 'reviewer', text: 'Rename it' },
+      { author: 'agent', text: 'Which name?', outcome: 'question' },
+      { author: 'agent', text: 'Renamed' },
+    ]);
+    expect(Object.keys(thread[2])).toEqual(['author', 'text']);
   });
 });
