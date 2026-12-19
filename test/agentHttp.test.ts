@@ -145,7 +145,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
       expect(response.status, JSON.stringify(value)).toBe(status);
       return value;
     }
-    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: 2, pid: process.pid });
+    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: 3, pid: process.pid });
     const root = await realpath(repo.dir);
     const fromSub = await request('/api/agent/reviews', 201, null, 'POST', { path: join(repo.dir, 'sub') });
     const fromLink = await request('/api/agent/reviews', 201, null, 'POST', { path: link });

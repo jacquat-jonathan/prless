@@ -63,7 +63,7 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       const { method } = request;
       const path = url.pathname;
       response.setHeader('cache-control', 'no-store');
-      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 2, pid: process.pid });
+      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 3, pid: process.pid });
       if (method === 'POST' && path === '/api/agent/reviews') {
         const { path: supplied } = object(await readBody(request));
         const repoPath = await checkoutRoot(resolve(requiredString(supplied, 'Repository path')));

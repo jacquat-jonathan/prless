@@ -1,32 +1,68 @@
 import { AgentStorageError } from '../../../application/review-errors';
-import type { AgentReply, AgentReplyInput, Batch, ReviewSession, Revision } from '../../../domain/agent-review';
+import {
+  checkTarget, isReplyOutcome, isVerdict, MAX_TEXT_LENGTH, sameTarget,
+  type AgentReply, type AgentReplyInput, type Batch, type Closure, type Commits, type ReviewSession, type Revision,
+} from '../../../domain/agent-review';
+import type { CompareTarget } from '../../../domain/types';
 import { isComment, isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
 const isDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f\d]{64}$/.test(value);
 
-function isRevision(value: unknown): value is Revision {
+/** A target as the domain normalizes it: nothing to trim, no undefined or foreign keys, a valid range. */
+function isTarget(value: unknown): value is CompareTarget {
+  if (!isRecord(value) || !Object.keys(value).every(key => key === 'mode' || key === 'base' || key === 'head')) return false;
+  try {
+    const checked = checkTarget(value as CompareTarget);
+    return sameTarget(checked, value as CompareTarget) && Object.keys(checked).length === Object.keys(value).length;
+  } catch {
+    return false;
+  }
+}
+const isSha = (value: unknown) => value === null || (typeof value === 'string' && /^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(value));
+function isCommits(value: unknown): value is Commits {
+  return isRecord(value) && isSha(value.base) && isSha(value.tip);
+}
+const isNullableString = (value: unknown) => value === null || typeof value === 'string';
+function isClosure(value: unknown): value is Closure {
+  if (!isRecord(value)) return false;
+  const { by, verdict, note, at } = value;
+  return ((by === 'reviewer' && (verdict === null || isVerdict(verdict))) || (by === 'agent' && verdict === null))
+    && isNullableString(note) && (at === null || (typeof at === 'string' && Number.isFinite(Date.parse(at))));
+}
+
+/** Version 3 added targets, commits, outcomes and summaries; older versions hold none of them. */
+type Schema = { current: boolean };
+
+function isRevision(value: unknown, { current }: Schema): value is Revision {
   return isRecord(value) && isId(value.id) && isNonemptyString(value.branch)
     && typeof value.capturedAt === 'string' && Number.isFinite(Date.parse(value.capturedAt))
-    && typeof value.patch === 'string';
+    && typeof value.patch === 'string'
+    && (!current || (isTarget(value.target) && (value.commits === undefined || isCommits(value.commits))));
 }
-function isReplyInput(value: unknown): value is AgentReplyInput {
-  return isRecord(value) && isId(value.commentId) && isNonemptyString(value.text);
+function isReplyInput(value: unknown, { current }: Schema): value is AgentReplyInput {
+  return isRecord(value) && isId(value.commentId) && isNonemptyString(value.text)
+    && (!current || value.outcome === undefined || isReplyOutcome(value.outcome));
 }
-function isReply(value: unknown): value is AgentReply {
+function isReply(value: unknown, schema: Schema): value is AgentReply {
   return isRecord(value) && isId(value.id)
-    && isId(value.batchId) && isId(value.revisionId) && value.author === 'agent' && isReplyInput(value);
+    && isId(value.batchId) && isId(value.revisionId) && value.author === 'agent' && isReplyInput(value, schema);
 }
 function isVersionMap(value: unknown): value is Record<string, number> {
   return isRecord(value) && Object.entries(value).every(([key, version]) => isId(key)
     && typeof version === 'number' && Number.isSafeInteger(version) && version > 0);
 }
-function isBatch(value: unknown): value is Batch {
+function isSummary(value: unknown, { current }: Schema): boolean {
+  return value === undefined || (current && isNonemptyString(value) && value.length <= MAX_TEXT_LENGTH);
+}
+function isBatch(value: unknown, schema: Schema): value is Batch {
   if (!isRecord(value) || !isId(value.id) || !isId(value.revisionId) || typeof value.delivered !== 'boolean'
-    || !isVersionMap(value.versions) || !Array.isArray(value.comments) || !value.comments.every(isComment)) return false;
+    || !isVersionMap(value.versions) || !Array.isArray(value.comments) || !value.comments.every(isComment)
+    || (schema.current && !isTarget(value.target))) return false;
   const { submission } = value;
   return submission === undefined || (isRecord(submission) && isId(submission.revisionId)
-    && Array.isArray(submission.replies) && submission.replies.every(isReplyInput));
+    && Array.isArray(submission.replies) && submission.replies.every(reply => isReplyInput(reply, schema))
+    && isSummary(submission.summary, schema));
 }
 
 function hasValidBatchHistory(batches: Batch[], revisionIds: Set<string>): boolean {
@@ -60,14 +96,14 @@ function hasValidReplyHistory(batches: Batch[], replies: AgentReply[]): boolean 
   return batches.every(({ id, submission }) => {
     const published = byBatch.get(id);
     if ((published?.size ?? 0) !== (submission?.replies.length ?? 0)) return false;
-    return !submission || submission.replies.every(({ commentId, text }) => {
+    return !submission || submission.replies.every(({ commentId, text, outcome }) => {
       const reply = published?.get(commentId);
-      return reply?.revisionId === submission.revisionId && reply.text === text;
+      return reply?.revisionId === submission.revisionId && reply.text === text && reply.outcome === outcome;
     });
   });
 }
 
-/** Version 1 kept one reviewer digest; version 2 keeps the digest of every reviewer link still valid. */
+/** Version 1 kept one reviewer digest; later versions keep the digest of every reviewer link still valid. */
 function reviewerDigestsOf(value: Record<string, unknown>): string[] | undefined {
   const { version, reviewerDigest, reviewerDigests } = value;
   if (version === 1) return reviewerDigests === undefined && isDigest(reviewerDigest) ? [reviewerDigest] : undefined;
@@ -86,17 +122,24 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     return invalid();
   }
   if (!isRecord(value) || value.id !== id || !isId(id)) return invalid();
-  if (value.version !== 1 && value.version !== 2) {
+  const { version } = value;
+  if (version !== 1 && version !== 2 && version !== 3) {
     throw new AgentStorageError('Saved agent review uses an unsupported version. The original file was preserved.');
   }
+  const schema = { current: version === 3 };
   const reviewerDigests = reviewerDigestsOf(value);
   if (!reviewerDigests) return invalid();
-  const { repoId, repoPath, agentDigest, closed, comments, versions, viewed, revisions, batches, replies } = value;
-  if (!isNonemptyString(repoId) || !isNonemptyString(repoPath) || !isDigest(agentDigest)
-    || typeof closed !== 'boolean' || !Array.isArray(comments) || !comments.every(isComment)
+  const { repoId, repoPath, agentDigest, closed, closure, target, comments, versions, viewed, revisions, batches, replies } = value;
+  // Version 3 records how a review was closed and what it compares; older versions only whether it was closed.
+  const closedWell = schema.current
+    ? closed === undefined && (closure === null || isClosure(closure)) && isTarget(target)
+    : closure === undefined && typeof closed === 'boolean';
+  if (!closedWell || !isNonemptyString(repoId) || !isNonemptyString(repoPath) || !isDigest(agentDigest)
+    || !Array.isArray(comments) || !comments.every(isComment)
     || !isVersionMap(versions) || !isRecord(viewed) || !Object.values(viewed).every(isNonemptyString)
-    || !Array.isArray(revisions) || !revisions.length || !revisions.every(isRevision)
-    || !Array.isArray(batches) || !batches.every(isBatch) || !Array.isArray(replies) || !replies.every(isReply)) return invalid();
+    || !Array.isArray(revisions) || !revisions.length || !revisions.every(revision => isRevision(revision, schema))
+    || !Array.isArray(batches) || !batches.every(batch => isBatch(batch, schema))
+    || !Array.isArray(replies) || !replies.every(reply => isReply(reply, schema))) return invalid();
   const revisionIds = new Set(revisions.map(revision => revision.id));
   const batchIds = new Set(batches.map(batch => batch.id));
   if (new Set(comments.map(comment => comment.id)).size !== comments.length
@@ -104,19 +147,31 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     || !comments.every(comment => Object.hasOwn(versions, comment.id))
     || !hasValidBatchHistory(batches, revisionIds)
     || !hasValidReplyHistory(batches, replies)) return invalid();
-  // Version 2 holds neither a closure record nor compare targets: a closed review was closed by the reviewer.
+  const common = {
+    id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests, comments, versions, viewed: viewed as Record<string, string>,
+  };
+  if (schema.current) {
+    return { ...common, closure: closure as Closure | null, target: target as CompareTarget, revisions, batches, replies };
+  }
+  // An older review compared uncommitted changes throughout and was closed, if at all, by the reviewer.
+  const uncommitted: CompareTarget = { mode: 'uncommitted' };
+  const plain = ({ commentId, text }: AgentReplyInput) => ({ commentId, text });
   return {
-    id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests,
+    ...common,
     closure: closed ? { by: 'reviewer', verdict: null, note: null, at: null } : null,
-    target: { mode: 'uncommitted' },
-    comments, versions, viewed: viewed as Record<string, string>,
-    revisions: revisions.map(revision => ({ ...revision, target: (revision as Partial<Revision>).target ?? { mode: 'uncommitted' } })),
-    batches: batches.map(batch => ({ ...batch, target: { mode: 'uncommitted' } })), replies,
+    target: uncommitted,
+    revisions: revisions.map(({ id: revisionId, branch, capturedAt, patch }) => ({
+      id: revisionId, branch, capturedAt, patch, target: uncommitted,
+    })),
+    batches: batches.map(({ submission, ...batch }) => ({
+      ...batch, target: uncommitted,
+      ...(submission ? { submission: { revisionId: submission.revisionId, replies: submission.replies.map(plain) } } : {}),
+    })),
+    replies: replies.map(({ id: replyId, batchId, revisionId, author, ...reply }) => ({ id: replyId, batchId, revisionId, author, ...plain(reply) })),
   };
 }
 
 /** The stored form of a review. */
 export function encodeAgentReview(review: ReviewSession) {
-  const { closure, target: _target, batches, ...rest } = review;
-  return { version: 2, ...rest, closed: closure !== null, batches: batches.map(({ target: _batchTarget, ...batch }) => batch) };
+  return { version: 3, ...review };
 }

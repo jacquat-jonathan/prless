@@ -23,7 +23,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
     if (request.url !== '/api/agent/health') calls++;
     if (request.url === '/api/agent/health') {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify({ protocol: 2, pid: process.pid }));
+      response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
     } else if (error) {
       response.writeHead(502);
       response.end('gateway unavailable');

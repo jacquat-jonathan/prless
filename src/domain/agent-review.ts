@@ -1,7 +1,7 @@
 import { applyCommentCommand, type CommentCommand, type ThreadEntry } from './comment';
-import type { Comment, CompareTarget } from './types';
+import { REPLY_OUTCOMES, VERDICTS, type Comment, type CompareTarget, type ReplyOutcome, type Verdict } from './types';
 
-export type AgentReplyInput = { commentId: string; text: string };
+export type AgentReplyInput = { commentId: string; text: string; outcome?: ReplyOutcome };
 export type AgentReply = AgentReplyInput & {
   id: string;
   batchId: string;
@@ -19,7 +19,17 @@ export type AgentFeedback = {
 };
 /** Who closed a review, and how. A review closed before closures were recorded has neither verdict, note nor time. */
 export type Closure = { by: 'reviewer' | 'agent'; verdict: Verdict | null; note: string | null; at: string | null };
-export type Verdict = 'approved' | 'approved-commit' | 'dismissed';
+export { VERDICTS, type Verdict } from './types';
+/** The longest round summary or closing note, in characters. */
+export const MAX_TEXT_LENGTH = 4000;
+
+export function isReplyOutcome(value: unknown): value is ReplyOutcome {
+  return (REPLY_OUTCOMES as readonly unknown[]).includes(value);
+}
+
+export function isVerdict(value: unknown): value is Verdict {
+  return (VERDICTS as readonly unknown[]).includes(value);
+}
 
 export type AgentReview = {
   id: string;
@@ -37,7 +47,8 @@ export type AgentReview = {
 export type Commits = { base: string | null; tip: string | null };
 /** A capture of the review's range. `commits` is absent only on revisions stored before commits were recorded. */
 export type Revision = AgentRevision & { patch: string; target: CompareTarget; commits?: Commits };
-type Submission = { revisionId: string; replies: AgentReplyInput[] };
+/** `summary`, when present, is the agent's nonempty Markdown summary of the round. */
+type Submission = { revisionId: string; replies: AgentReplyInput[]; summary?: string };
 export type Batch = AgentFeedback & {
   /** The range the batch was captured with; its submission is captured with the same one. */
   target: CompareTarget;

@@ -52,7 +52,7 @@ it('restores the previous origin when available and falls back when another loca
     try {
       expect(b.port).not.toBe(a.port);
       expect(await (await fetch(`http://127.0.0.1:${b.port}/api/agent/health`)).json())
-        .toEqual({ protocol: 2, pid: process.pid });
+        .toEqual({ protocol: 3, pid: process.pid });
     } finally {
       await b.close();
     }

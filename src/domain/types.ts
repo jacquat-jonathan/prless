@@ -1,6 +1,12 @@
 export type Mode = 'uncommitted' | 'branch';
 /** The range a review compares: uncommitted changes (against HEAD or a stack layer's `head`), or `head` (HEAD when absent) against `base`. */
 export type CompareTarget = { mode: Mode; base?: string; head?: string };
+/** What the agent did about a thread; a reply without one is a plain answer. */
+export type ReplyOutcome = 'fixed' | 'wont-fix' | 'question';
+export const REPLY_OUTCOMES: readonly ReplyOutcome[] = ['fixed', 'wont-fix', 'question'];
+/** How the reviewer closed a review: approved, approved with a request to commit, or closed without approving. */
+export type Verdict = 'approved' | 'approved-commit' | 'dismissed';
+export const VERDICTS: readonly Verdict[] = ['approved', 'approved-commit', 'dismissed'];
 export type Line = { kind: 'context' | 'add' | 'del'; oldNo?: number; newNo?: number; text: string };
 export type Hunk = { header: string; lines: Line[] };
 export type FileDiff = {

@@ -13,7 +13,7 @@ All notable changes to `prless` will be documented in this file.
 ### Changed
 - A second wait on the same review takes over; the earlier one returns `superseded`.
 - A reviewer tab without a valid token says how to get a fresh link.
-- Stored agent reviews upgrade to format version 2 when they are next saved, and the agent server speaks protocol 2. Run `prless stop` after upgrading so the old agent server is replaced.
+- Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 3. Run `prless stop` after upgrading so the old agent server is replaced.
 
 ## [0.1.0] - 2026-12-18
 

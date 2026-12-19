@@ -253,7 +253,7 @@ it('refuses a server that speaks an older protocol and starts its own', async ()
   const server = createServer((request, response) => {
     if (request.url !== '/api/agent/health') joins++;
     response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ protocol: 1, pid: process.pid }));
+    response.end(JSON.stringify({ protocol: 2, pid: process.pid }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;

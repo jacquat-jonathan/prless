@@ -23,7 +23,7 @@ async function findServer(dataDir: string): Promise<string | undefined> {
     const response = await fetch(`${origin}/api/agent/health`, { signal: AbortSignal.timeout(750) });
     if (!response.ok) return;
     const health = await response.json() as { protocol?: number; pid?: number };
-    if (health.protocol === 2 && health.pid === info.pid) return origin;
+    if (health.protocol === 3 && health.pid === info.pid) return origin;
   } catch {
     // A stale record or an unready server can be replaced.
   }
