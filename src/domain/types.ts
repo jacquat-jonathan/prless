@@ -1,4 +1,6 @@
 export type Mode = 'uncommitted' | 'branch';
+/** The range a review compares: uncommitted changes (against HEAD or a stack layer's `head`), or `head` (HEAD when absent) against `base`. */
+export type CompareTarget = { mode: Mode; base?: string; head?: string };
 export type Line = { kind: 'context' | 'add' | 'del'; oldNo?: number; newNo?: number; text: string };
 export type Hunk = { header: string; lines: Line[] };
 export type FileDiff = {

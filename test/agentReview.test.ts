@@ -46,7 +46,8 @@ it('replays one immutable batch across restart and an identical submission witho
   const { reviewId, reviewerToken, agentToken } = await first.join('repo', '/repo');
   expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo');
   expect(await first.inspect(reviewId, reviewerToken)).toEqual({
-    id: reviewId, repoId: 'repo', closed: false, activeBatchId: null, agentConnected: false,
+    id: reviewId, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' },
+    activeBatchId: null, agentConnected: false,
     revisions: [{ id: expect.any(String), branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z' }], replies: [],
   });
   const liveAbort = new AbortController();
@@ -140,9 +141,14 @@ it('rejects cross-review credentials and replies, then closes a resumed wait', a
   await vi.waitFor(() => expect(setup.load.mock.calls.length).toBeGreaterThan(baseline + 1));
   expect(await service.close(a.reviewId, a.reviewerToken)).toEqual({ closed: true });
   await expect(waiting).resolves.toEqual({ kind: 'closed', reviewId: a.reviewId });
+  const closure = { by: 'reviewer', verdict: null, note: null, at: '2026-01-01T00:00:00.000Z' };
+  expect(setup.data.get(a.reviewId)?.closure).toEqual(closure);
+  expect(await service.inspect(a.reviewId, a.reviewerToken)).toMatchObject({ closed: true, closure });
+  expect(await service.status(a.reviewId, a.agentToken)).toMatchObject({ closed: true });
   setup.save.mockClear();
   expect(await service.close(a.reviewId, a.reviewerToken)).toEqual({ closed: true });
   expect(setup.save).not.toHaveBeenCalled();
+  expect(setup.data.get(a.reviewId)?.closure).toEqual(closure);
   await expect(service.addComment(a.reviewId, a.reviewerToken, { scope: 'overall', text: 'late' }))
     .rejects.toMatchObject({ kind: 'conflict' });
 });

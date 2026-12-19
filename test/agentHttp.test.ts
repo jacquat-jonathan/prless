@@ -168,6 +168,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
       reviewId, repoId: fromSub.repoId, repoPath: root, branch: 'main',
       createdAt: expect.any(String), updatedAt: expect.any(String), closed: false,
       activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+      target: { mode: 'uncommitted' },
     });
     await request(protocol, 200, reviewer);
     expect(await request(`${protocol}/status`, 200, agentToken)).toMatchObject({ reviewerConnected: true });

@@ -1,5 +1,5 @@
 import {
-  activeBatch, addReviewerDigest, AgentReviewError, changeThread, hasCredential, publicReview, publishBatch, publishSubmission,
+  activeBatch, addReviewerDigest, AgentReviewError, changeThread, closedResult, closeReview, hasCredential, publicReview, publishBatch, publishSubmission,
   requireOpen, sortedReplies, summarizeReview,
   type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type ReviewSession, type Revision,
 } from '../domain/agent-review';
@@ -81,7 +81,7 @@ export function createAgentReviews(dependencies: Dependencies) {
   async function delivery(id: string, token: string): Promise<AgentWait> {
     return serialize(id, async () => {
       const review = await load(id, 'agent', token);
-      if (review.closed) return { kind: 'closed', reviewId: id };
+      if (review.closure) return closedResult(review);
       const batch = activeBatch(review);
       if (!batch) return { kind: 'pending' };
       if (!batch.delivered) {
@@ -109,7 +109,7 @@ export function createAgentReviews(dependencies: Dependencies) {
       const initial = revision(await capture(repoPath));
       const review: ReviewSession = {
         id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigests: [digest(reviewerToken)],
-        closed: false, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
+        closure: null, target: { mode: 'uncommitted' }, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
       };
       await storage.save(review);
       return { reviewId: review.id, agentToken, reviewerToken };
@@ -187,7 +187,7 @@ export function createAgentReviews(dependencies: Dependencies) {
         const snapshot = await capture(review.repoPath);
         const captured = revision(snapshot);
         const batch = {
-          id: newId(), revisionId: captured.id, versions: {}, delivered: false,
+          id: newId(), revisionId: captured.id, target: review.target, versions: {}, delivered: false,
           comments: selected.map(comment => reanchor(comment, snapshot.files)),
         };
         publishBatch(review, batch, captured);
@@ -253,8 +253,8 @@ export function createAgentReviews(dependencies: Dependencies) {
     close(id: string, token: string) {
       return serialize(id, async () => {
         const review = await load(id, 'reviewer', token);
-        if (!review.closed) {
-          review.closed = true;
+        if (!review.closure) {
+          closeReview(review, { by: 'reviewer', verdict: null, note: null, at: now() });
           await storage.save(review);
         }
         waiting.get(id)?.wake();

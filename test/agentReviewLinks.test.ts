@@ -11,8 +11,8 @@ const digestOf = (value: string) => createHash('sha256').update(value).digest('h
 function session(overrides: Partial<ReviewSession> = {}): ReviewSession {
   return {
     id: '00000000-0000-4000-8000-000000000001', repoId: 'repo', repoPath: '/repo',
-    agentDigest: digestOf('agent'), reviewerDigests: [digestOf('reviewer-0')], closed: false,
-    comments: [], versions: {}, viewed: {}, replies: [], batches: [],
+    agentDigest: digestOf('agent'), reviewerDigests: [digestOf('reviewer-0')], closure: null,
+    target: { mode: 'uncommitted' }, comments: [], versions: {}, viewed: {}, replies: [], batches: [],
     revisions: [{ id: '00000000-0000-4000-8000-000000000002', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '' }],
     ...overrides,
   };
@@ -50,6 +50,7 @@ describe('reviewer links in the domain', () => {
       reviewId: fresh.id, repoId: 'repo', repoPath: '/repo', branch: 'main',
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
       closed: false, activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0,
+      target: { mode: 'uncommitted' },
     });
     const revisions = [
       { id: '00000000-0000-4000-8000-000000000002', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '' },
@@ -62,13 +63,16 @@ describe('reviewer links in the domain', () => {
       comment('c', 'open', '2026-01-01T13:00:00.000Z'),
       comment('d', 'resolved', '2026-01-01T14:00:00.000Z'),
     ];
-    const submitted = { id: 'batch-1', revisionId: revisions[1].id, comments: [], versions: {}, delivered: true, submission: { revisionId: revisions[2].id, replies: [] } };
-    const pending = { id: 'batch-2', revisionId: revisions[2].id, comments: [], versions: {}, delivered: false };
-    const busy = session({ closed: true, revisions, comments, batches: [submitted, pending] });
+    const target = { mode: 'uncommitted' } as const;
+    const submitted = { id: 'batch-1', target, revisionId: revisions[1].id, comments: [], versions: {}, delivered: true, submission: { revisionId: revisions[2].id, replies: [] } };
+    const pending = { id: 'batch-2', target, revisionId: revisions[2].id, comments: [], versions: {}, delivered: false };
+    const closure = { by: 'reviewer', verdict: null, note: null, at: null } as const;
+    const busy = session({ closure, target: { mode: 'branch', base: 'main' }, revisions, comments, batches: [submitted, pending] });
     expect(summarizeReview(busy)).toEqual({
       reviewId: busy.id, repoId: 'repo', repoPath: '/repo', branch: 'topic',
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-03T00:00:00.000Z',
       closed: true, activeBatchId: 'batch-2', batchDelivered: false, rounds: 2, openComments: 2,
+      target: { mode: 'branch', base: 'main' },
     });
     pending.delivered = true;
     expect(summarizeReview(busy).batchDelivered).toBe(true);
@@ -158,6 +162,7 @@ describe('review status for the agent', () => {
       reviewId, repoId: 'repo', repoPath: '/repo', branch: 'main',
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
       closed: false, activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+      target: { mode: 'uncommitted' },
     };
     expect(await service.status(reviewId, agentToken)).toEqual(summary);
     setup.clock.iso = '2026-01-02T00:00:00.000Z';

@@ -104,8 +104,18 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     || !comments.every(comment => Object.hasOwn(versions, comment.id))
     || !hasValidBatchHistory(batches, revisionIds)
     || !hasValidReplyHistory(batches, replies)) return invalid();
+  // Version 2 holds neither a closure record nor compare targets: a closed review was closed by the reviewer.
   return {
-    id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests, closed,
-    comments, versions, viewed: viewed as Record<string, string>, revisions, batches, replies,
+    id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests,
+    closure: closed ? { by: 'reviewer', verdict: null, note: null, at: null } : null,
+    target: { mode: 'uncommitted' },
+    comments, versions, viewed: viewed as Record<string, string>, revisions,
+    batches: batches.map(batch => ({ ...batch, target: { mode: 'uncommitted' } })), replies,
   };
+}
+
+/** The stored form of a review. */
+export function encodeAgentReview(review: ReviewSession) {
+  const { closure, target: _target, batches, ...rest } = review;
+  return { version: 2, ...rest, closed: closure !== null, batches: batches.map(({ target: _batchTarget, ...batch }) => batch) };
 }

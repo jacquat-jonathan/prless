@@ -1,5 +1,5 @@
 import { applyCommentCommand, type CommentCommand, type ThreadEntry } from './comment';
-import type { Comment } from './types';
+import type { Comment, CompareTarget } from './types';
 
 export type AgentReplyInput = { commentId: string; text: string };
 export type AgentReply = AgentReplyInput & {
@@ -17,10 +17,16 @@ export type AgentFeedback = {
   revisionId: string;
   comments: FeedbackComment[];
 };
+/** Who closed a review, and how. A review closed before closures were recorded has neither verdict, note nor time. */
+export type Closure = { by: 'reviewer' | 'agent'; verdict: Verdict | null; note: string | null; at: string | null };
+export type Verdict = 'approved' | 'approved-commit' | 'dismissed';
+
 export type AgentReview = {
   id: string;
   repoId: string;
   closed: boolean;
+  closure: Closure | null;
+  target: CompareTarget;
   activeBatchId: string | null;
   agentConnected?: boolean;
   revisions: AgentRevision[];
@@ -30,6 +36,8 @@ export type AgentReview = {
 export type Revision = AgentRevision & { patch: string };
 type Submission = { revisionId: string; replies: AgentReplyInput[] };
 export type Batch = AgentFeedback & {
+  /** The range the batch was captured with; its submission is captured with the same one. */
+  target: CompareTarget;
   versions: Record<string, number>;
   delivered: boolean;
   submission?: Submission;
@@ -42,7 +50,9 @@ export type ReviewSession = {
   agentDigest: string;
   /** Digests of the reviewer links issued for this review, oldest first. */
   reviewerDigests: string[];
-  closed: boolean;
+  closure: Closure | null;
+  /** The one range the review shows, captures and sends. */
+  target: CompareTarget;
   comments: Comment[];
   versions: Record<string, number>;
   viewed: Record<string, string>;
@@ -66,6 +76,7 @@ export type AgentReviewSummary = {
   batchDelivered: boolean;
   rounds: number;
   openComments: number;
+  target: CompareTarget;
 };
 
 export class AgentReviewError extends Error {
@@ -97,11 +108,12 @@ export function summarizeReview(review: ReviewSession): AgentReviewSummary {
     branch: review.revisions.at(-1)!.branch,
     createdAt: review.revisions[0].capturedAt,
     updatedAt: times.at(-1)!,
-    closed: review.closed,
+    closed: review.closure !== null,
     activeBatchId: batch?.id ?? null,
     batchDelivered: batch?.delivered ?? false,
     rounds: review.batches.length,
     openComments: review.comments.filter(comment => comment.status === 'open').length,
+    target: review.target,
   };
 }
 
@@ -109,7 +121,9 @@ export function publicReview(review: ReviewSession): AgentReview {
   return {
     id: review.id,
     repoId: review.repoId,
-    closed: review.closed,
+    closed: review.closure !== null,
+    closure: review.closure,
+    target: review.target,
     activeBatchId: activeBatch(review)?.id ?? null,
     revisions: review.revisions.map(({ id, branch, capturedAt }) => ({ id, branch, capturedAt })),
     replies: review.replies,
@@ -117,7 +131,50 @@ export function publicReview(review: ReviewSession): AgentReview {
 }
 
 export function requireOpen(review: ReviewSession) {
-  if (review.closed) throw new AgentReviewError('conflict', 'Review is closed');
+  if (review.closure) throw new AgentReviewError('conflict', 'Review is closed');
+}
+
+/** Closes a review once: the first closure wins and a later one changes nothing. */
+export function closeReview(review: ReviewSession, closure: Closure): Closure {
+  review.closure ??= closure;
+  return review.closure;
+}
+
+/** What a waiting agent receives once the review is closed. */
+export function closedResult(review: ReviewSession): { kind: 'closed'; reviewId: string } {
+  return { kind: 'closed', reviewId: review.id };
+}
+
+/** A valid, normalized copy of a compare target: trimmed refs, no undefined keys, no base outside branch mode.
+ *  A ref may not start with "-", so Git can never read it as an option. */
+export function checkTarget(value: CompareTarget): CompareTarget {
+  const { mode } = value;
+  if (mode !== 'uncommitted' && mode !== 'branch') throw new AgentReviewError('invalid', 'mode must be uncommitted or branch');
+  if (mode === 'branch' && !value.base) throw new AgentReviewError('invalid', 'A base branch is required in branch mode');
+  const ref = (field: 'base' | 'head', raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) throw new AgentReviewError('invalid', `${field} must not be empty`);
+    if (trimmed.startsWith('-')) throw new AgentReviewError('invalid', `${field} must not start with "-"`);
+    return trimmed;
+  };
+  const base = mode === 'branch' ? { base: ref('base', value.base!) } : {};
+  const head = value.head === undefined ? {} : { head: ref('head', value.head) };
+  return { mode, ...base, ...head };
+}
+
+export function sameTarget(a: CompareTarget, b: CompareTarget): boolean {
+  return a.mode === b.mode && a.base === b.base && a.head === b.head;
+}
+
+/** The range in words, for messages to the agent and the human. `branch` names HEAD when the target has no head. */
+export function describeTarget(target: CompareTarget, branch = 'HEAD'): string {
+  if (target.mode === 'branch') return `${target.head ?? branch} against ${target.base}`;
+  return target.head ? `uncommitted changes against ${target.head}` : 'uncommitted changes';
+}
+
+/** Whether the target shows the working tree: every target but a commit range between two refs. */
+export function includesWorkingTree(target: CompareTarget): boolean {
+  return !(target.mode === 'branch' && target.head);
 }
 
 export function changeThread(review: ReviewSession, id: string, command: CommentCommand): Comment | null {
