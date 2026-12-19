@@ -46,7 +46,7 @@ it('lists all changes, then the answered rounds newest first, and disables a rou
   fireEvent.click(trigger);
   const options = screen.getAllByRole('option');
   expect(options.map((option) => option.textContent)).toEqual([
-    'All changes', `Round 2 changesanswered ${clockTime(round(2).answeredAt!)} · 1 reply`, `Round 1 changesanswered ${clockTime(round(1).answeredAt!)} · 2 replies`,
+    'All changes', `Round 2 changesanswered ${clockTime(round(2).answeredAt!)} · 1 reply`, `Round 1 changesChanges not available · answered ${clockTime(round(1).answeredAt!)} · 2 replies`,
   ]);
   const unavailable = options[2] as HTMLButtonElement;
   expect(unavailable.disabled).toBe(true);

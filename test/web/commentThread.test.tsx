@@ -177,7 +177,7 @@ it('shows what the agent did about each thread, and asks for a reply to a questi
   const status = (id: string) => thread(id).querySelector('.meta .badge');
   const badges = (id: string) => [...thread(id).querySelectorAll('.agent-reply .badge')].map((el) => [el.className, el.textContent]);
 
-  expect([status('fixed')?.className, status('fixed')?.textContent]).toEqual(['badge', 'fixed']);
+  expect([status('fixed')?.className, status('fixed')?.textContent]).toEqual(['badge outcome-fixed', 'fixed']);
   expect([status('kept')?.className, status('kept')?.textContent]).toEqual(['badge warn', "won't fix"]);
   expect([status('asked')?.className, status('asked')?.textContent]).toEqual(['badge attention', 'needs your reply']);
   expect([status('plain')?.className, status('plain')?.textContent]).toEqual(['badge', 'answered']);

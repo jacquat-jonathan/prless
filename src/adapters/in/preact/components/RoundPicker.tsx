@@ -1,8 +1,11 @@
 import type { AgentRound } from '../../../../domain/agent-review';
 import { Dropdown } from './Dropdown';
 
+/** Says, in a few words, that a round's changes cannot be shown. */
+export const UNAVAILABLE_ROUND_SHORT = 'Changes not available';
 /** Why a round's changes cannot be shown. */
-export const UNAVAILABLE_ROUND = 'Not available: prless has no snapshot of the code for this round (recorded before prless kept round snapshots, or taking one failed).';
+export const UNAVAILABLE_ROUND_REASON = 'prless has no snapshot of the code for this round (recorded before prless kept round snapshots, or taking one failed).';
+export const UNAVAILABLE_ROUND = `Not available: ${UNAVAILABLE_ROUND_REASON}`;
 
 /** The hour and minute of a time, in the reader's own format. */
 export function clockTime(iso: string): string {
@@ -20,7 +23,7 @@ export function RoundPicker({ rounds, current, onPick }: { rounds: AgentRound[];
     ...answered.map((round) => ({
       value: round.batchId,
       label: `Round ${round.number} changes`,
-      hint: `answered ${clockTime(round.answeredAt!)} · ${replies(round.replies)}`,
+      hint: `${round.comparable ? '' : `${UNAVAILABLE_ROUND_SHORT} · `}answered ${clockTime(round.answeredAt!)} · ${replies(round.replies)}`,
       disabled: !round.comparable,
       ...(round.comparable ? {} : { title: UNAVAILABLE_ROUND }),
     })),

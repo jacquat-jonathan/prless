@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/preact';
 import { AgentRounds } from '../../src/adapters/in/preact/components/AgentRounds';
+import { UNAVAILABLE_ROUND_REASON } from '../../src/adapters/in/preact/components/RoundPicker';
 import type { AgentReply, AgentRound } from '../../src/domain/agent-review';
 import type { ReplyOutcome } from '../../src/domain/types';
 
@@ -70,4 +71,15 @@ it('renders a summary as elements only, so markup cannot inject HTML or script',
   expect(summary.querySelector('a')).toBeNull();
   expect(summary.textContent).toContain('<script>alert(2)</script>');
   expect(summary.querySelector('code')?.textContent).toBe('<b>code</b>');
+});
+
+it('says in words that a round\'s changes are not available, with the reason one click or key away', () => {
+  const onShowChanges = vi.fn();
+  render(<AgentRounds rounds={[{ ...round(1, null), comparable: false }, round(2, null)]} replies={[]} onShowChanges={onShowChanges} />);
+  expect(screen.getByRole('button', { name: 'View round 2 changes' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'View round 1 changes' })).toBeNull();
+  const unavailable = screen.getByText('Changes not available');
+  expect(unavailable.tagName).toBe('SUMMARY');
+  expect(unavailable.parentElement?.textContent).toContain(UNAVAILABLE_ROUND_REASON);
+  expect(onShowChanges).not.toHaveBeenCalled();
 });
