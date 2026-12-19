@@ -253,6 +253,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .round-strip > button { flex: none; }
 .dropdown-option:disabled { opacity: 0.5; cursor: not-allowed; }
 .dropdown-option:disabled:hover { background: transparent; }
+.answer-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 16px 24px 0; padding: 10px 14px; border-radius: 8px; background: var(--panel); border: 1px solid var(--accent); }
+.answer-banner > span { flex: 1; min-width: 0; }
+.setting-notify { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: 12px; color: var(--muted); text-align: right; }
 .row, .half { position: relative; }
 .line-add { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); z-index: 1; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; font: 600 16px/22px var(--code-font); text-align: center; opacity: 0; } /* z-index stays below the sticky file header (5) */
 .row:hover .line-add, .half:hover .line-add, .line-add:focus-visible { opacity: 1; }

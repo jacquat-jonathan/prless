@@ -119,3 +119,38 @@ it('turns the settings into prompt options', async () => {
   const { promptOptions } = await import('../../src/adapters/in/preact/settings');
   expect(promptOptions({ ...DEFAULT_SETTINGS, promptBefore: 'b', promptAfter: 'a', promptCode: false })).toEqual({ before: 'b', after: 'a', includeCode: false });
 });
+
+describe('answer notices', () => {
+  it('tells the reviewer when the agent answers by default, and keeps a saved choice', () => {
+    expect(DEFAULT_SETTINGS.notifyOnAnswer).toBe(true);
+    localStorage.setItem('reviewer.settings', JSON.stringify({ notifyOnAnswer: false }));
+    expect(loadSettings().notifyOnAnswer).toBe(false);
+    localStorage.setItem('reviewer.settings', JSON.stringify({ notifyOnAnswer: 'no' }));
+    expect(loadSettings().notifyOnAnswer).toBe(true);
+  });
+
+  it.each([
+    ['default', 'Allow desktop notifications'],
+    ['granted', 'Desktop notifications on.'],
+    ['denied', "Blocked by the browser. Allow notifications for this page in the browser's site settings."],
+    ['unsupported', 'Not available in this browser; the tab title and the page show it instead.'],
+  ] as const)('says what desktop notifications do when their permission is %s', (state, text) => {
+    const request = vi.fn();
+    const onChange = vi.fn();
+    render(<SettingsDialog settings={DEFAULT_SETTINGS} onChange={onChange} onClose={vi.fn()} notifications={{ state, request }} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    if (state === 'default') {
+      fireEvent.click(screen.getByRole('button', { name: text }));
+      expect(request).toHaveBeenCalledTimes(1);
+    } else {
+      expect(screen.queryByRole('button', { name: 'Allow desktop notifications' })).toBeNull();
+    }
+    fireEvent.click(screen.getByLabelText('Tell me when the agent answers'));
+    expect(onChange).toHaveBeenCalledWith({ notifyOnAnswer: false });
+  });
+
+  it('has no answer setting outside an agent review', () => {
+    render(<SettingsDialog settings={DEFAULT_SETTINGS} onChange={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByLabelText('Tell me when the agent answers')).toBeNull();
+  });
+});

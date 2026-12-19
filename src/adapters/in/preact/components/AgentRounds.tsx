@@ -6,7 +6,7 @@ import { UNAVAILABLE_ROUND } from './RoundPicker';
 /** How each outcome is counted, in this order; replies without one are counted as answered. */
 const COUNTED: [ReplyOutcome, string][] = [['fixed', 'fixed'], ['wont-fix', "won't fix"], ['question', 'question']];
 
-function counts(replies: AgentReply[]): string {
+export function counts(replies: AgentReply[]): string {
   const parts = COUNTED.map(([outcome, label]) => [replies.filter((reply) => reply.outcome === outcome).length, label] as const);
   parts.push([replies.filter((reply) => !reply.outcome).length, 'answered']);
   return parts.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`).join(' · ');

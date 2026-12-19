@@ -63,7 +63,9 @@
     "src/adapters/in/preact/components/CloseReviewDialog.tsx",
     "src/adapters/in/preact/components/ClosureNote.tsx",
     "src/adapters/in/preact/components/RoundPicker.tsx",
-    "src/adapters/in/preact/components/RoundBody.tsx"
+    "src/adapters/in/preact/components/RoundBody.tsx",
+    "src/adapters/in/preact/components/AnswerBanner.tsx",
+    "src/adapters/in/preact/notifier.ts"
   ],
   "agentReview": [
     "src/application/agent-review.ts",

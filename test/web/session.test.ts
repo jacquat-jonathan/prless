@@ -745,3 +745,81 @@ describe('round changes', () => {
     expect(agentOne.agent.round).not.toHaveBeenCalled();
   });
 });
+
+describe('answer detection', () => {
+  const round = (number: number, answered: boolean, replies = 1) => ({
+    batchId: `batch-${number}`, number, sentRevisionId: `sent-${number}`, submittedRevisionId: answered ? `answer-${number}` : null, summary: null,
+    sentAt: '2026-01-01T10:00:00.000Z', answeredAt: answered ? '2026-01-01T10:05:00.000Z' : null, replies, comparable: answered,
+  });
+  const review = (rounds: ReturnType<typeof round>[], closed = false) => ({
+    id: 'review', repoId: 'a', closed, closure: closed ? { by: 'agent' as const, verdict: null, note: null, at: null } : null,
+    target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds,
+  });
+  async function watching(first: ReturnType<typeof review> | Error) {
+    vi.useFakeTimers();
+    const { client } = setup();
+    const agent = { inspect: vi.fn(), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
+    if (first instanceof Error) agent.inspect.mockRejectedValueOnce(first);
+    else agent.inspect.mockResolvedValueOnce(first);
+    const session = createSession(client, { agent, preferred: 'a' });
+    await session.initialize();
+    /** The next poll sees this review. */
+    const poll = async (next: ReturnType<typeof review> | Error) => {
+      if (next instanceof Error) agent.inspect.mockRejectedValueOnce(next);
+      else agent.inspect.mockResolvedValueOnce(next);
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    return { session, poll, done: () => { session.dispose(); vi.useRealTimers(); } };
+  }
+
+  it('does not announce rounds already answered when the page loads', async () => {
+    const { session, poll, done } = await watching(review([round(1, true)]));
+    expect(session.getState().answer).toBeNull();
+    await poll(review([round(1, true)]));
+    expect(session.getState().answer).toBeNull();
+    done();
+  });
+
+  it('announces a newly answered round once, and lets the reviewer acknowledge it', async () => {
+    const { session, poll, done } = await watching(review([round(1, false)]));
+    const seen = vi.fn();
+    session.subscribeSelector((state) => state.answer, seen);
+    await poll(review([round(1, true, 3)]));
+    expect(session.getState().answer).toEqual({ batchId: 'batch-1', number: 1, replies: 3 });
+    await poll(review([round(1, true, 3)]));
+    expect(seen).toHaveBeenCalledTimes(1);
+    session.acknowledgeAnswer();
+    expect(session.getState().answer).toBeNull();
+    await poll(review([round(1, true, 3)]));
+    expect(session.getState().answer).toBeNull();
+    done();
+  });
+
+  it('announces the newest of two rounds answered between polls', async () => {
+    const { session, poll, done } = await watching(review([]));
+    await poll(review([round(1, true), round(2, true, 2)]));
+    expect(session.getState().answer).toEqual({ batchId: 'batch-2', number: 2, replies: 2 });
+    done();
+  });
+
+  it('never announces a close, and does not take a failed first look as the page load', async () => {
+    const { session, poll, done } = await watching(new Error('offline'));
+    await poll(review([round(1, false)], true));
+    expect(session.getState().answer).toBeNull();
+    await poll(new Error('offline again'));
+    await poll(review([round(1, false), round(2, true)], true));
+    expect(session.getState().answer).toMatchObject({ batchId: 'batch-2' });
+    done();
+  });
+
+  it('clears the announcement when a round is opened', async () => {
+    const { session, poll, done } = await watching(review([round(1, false)]));
+    await poll(review([round(1, true)]));
+    await session.showRound(null);
+    expect(session.getState().answer).not.toBeNull();
+    const opened = session.showRound('batch-1');
+    expect(session.getState().answer).toBeNull();
+    await opened;
+    done();
+  });
+});

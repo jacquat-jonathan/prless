@@ -57,7 +57,11 @@ export type SessionState = {
   agentBusy: boolean;
   /** The round whose changes are shown instead of all changes, or null. */
   round: RoundView | null;
+  /** The round the agent answered since this page last looked, until the reviewer acknowledges it. */
+  answer: AnswerNotice | null;
 };
+/** An answer from the agent that arrived while the page was open. */
+export type AnswerNotice = { batchId: string; number: number; replies: number };
 const keyFor = (id: string, q: Query, branch = '') =>
   JSON.stringify([id, q.mode, q.base ?? '', q.head ?? '', q.mode === 'branch' ? branch : '']);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -81,6 +85,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     agentError: null,
     agentBusy: false,
     round: null,
+    answer: null,
   };
   const listeners = new Set<() => void>();
   const drafts = new Map<string, Drafts>();
@@ -101,6 +106,20 @@ export function createSession(client: SessionClient, options: SessionOptions = {
   // A round never changes once answered, so what the server said about it is kept for the session.
   const rounds = new Map<string, AgentRoundChanges>();
   let roundSequence = 0;
+  // Rounds already answered: seeded by the first successful look, so a page load announces nothing old.
+  let answered: Set<string> | null = null;
+  /** Publishes the newest round answered since the last look; closing a review never answers one. */
+  const noticeAnswers = (agent: AgentReview) => {
+    const done = agent.rounds.filter((round) => round.answeredAt !== null);
+    if (!answered) {
+      answered = new Set(done.map((round) => round.batchId));
+      return;
+    }
+    const fresh = done.filter((round) => !answered!.has(round.batchId));
+    for (const round of fresh) answered.add(round.batchId);
+    const newest = fresh.at(-1);
+    if (newest) publish({ answer: { batchId: newest.batchId, number: newest.number, replies: newest.replies } });
+  };
   /** The repository of the agent review, once the repositories are known; the review's target decides its range. */
   let agentRepo: string | undefined;
   const publish = (patch: Partial<SessionState>) => {
@@ -242,6 +261,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       const clearError = agentErrorKind === 'inspect';
       if (clearError) agentErrorKind = null;
       publish({ agent, ...(clearError ? { agentError: null } : {}) });
+      noticeAnswers(agent);
       // The review decides the range: follow a target set in another tab or by this one.
       const id = state.repoId ?? agentRepo;
       if (id && keyFor(id, agent.target) !== activeContext) activate(id, agent.target);
@@ -289,6 +309,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
   const showRound = async (batchId: string | null): Promise<void> => {
     if (!options.agent || disposed) return;
     const seq = ++roundSequence;
+    // Opening a round is how the reviewer looks at an answer, so its notice has done its job.
+    if (batchId !== null) publish({ answer: null });
     const kept = batchId === null ? undefined : rounds.get(batchId);
     if (batchId === null || kept) {
       publish({ round: kept ? roundView(kept) : null });
@@ -379,6 +401,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     },
     refresh: load,
     showRound,
+    /** The reviewer has seen the answer notice. */
+    acknowledgeAnswer: () => publish({ answer: null }),
     /** Shows the latest answered round, or goes back to all changes when a round is shown. */
     showLatestRound: async (): Promise<void> => {
       if (state.round) return showRound(null);
