@@ -21,6 +21,7 @@ it('cancels an agent wait when the connection closes and skips writing a respons
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: { load: async () => undefined, save: async () => undefined },
     snapshotTree: async () => null,
+    compareTrees: async () => [],
     async capture() { return { patch: '', branch: 'main', files: [], commits: { base: null, tip: null } }; },
     reanchor: comment => comment,
     newId: () => 'id',

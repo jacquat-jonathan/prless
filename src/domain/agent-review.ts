@@ -38,13 +38,19 @@ export function isVerdict(value: unknown): value is Verdict {
   return (VERDICTS as readonly unknown[]).includes(value);
 }
 
-/** One batch and its answer: the revisions it was sent and answered at, and the agent's summary of the round. */
+/** One batch and its answer: the revisions it was sent and answered at, and the agent's summary of the round.
+ *  `answeredAt` is null until the agent answers; closing a review never answers a round. `comparable` says
+ *  whether the changes made during the round can be shown: it is answered and both its revisions have a snapshot. */
 export type AgentRound = {
   batchId: string;
   number: number;
   sentRevisionId: string;
   submittedRevisionId: string | null;
   summary: string | null;
+  sentAt: string;
+  answeredAt: string | null;
+  replies: number;
+  comparable: boolean;
 };
 
 export type AgentReview = {
@@ -164,15 +170,36 @@ export function publicReview(review: ReviewSession): AgentReview {
   };
 }
 
+function revisionOf(review: ReviewSession, id: string): Revision {
+  return review.revisions.find(revision => revision.id === id)!;
+}
+
 /** Every batch as a round, numbered from 1 in the order they were sent. */
 export function reviewRounds(review: ReviewSession): AgentRound[] {
-  return review.batches.map((batch, index) => ({
-    batchId: batch.id,
-    number: index + 1,
-    sentRevisionId: batch.revisionId,
-    submittedRevisionId: batch.submission?.revisionId ?? null,
-    summary: batch.submission?.summary ?? null,
-  }));
+  return review.batches.map((batch, index) => {
+    const sent = revisionOf(review, batch.revisionId);
+    const answer = batch.submission && revisionOf(review, batch.submission.revisionId);
+    return {
+      batchId: batch.id,
+      number: index + 1,
+      sentRevisionId: batch.revisionId,
+      submittedRevisionId: answer?.id ?? null,
+      summary: batch.submission?.summary ?? null,
+      sentAt: sent.capturedAt,
+      answeredAt: answer?.capturedAt ?? null,
+      replies: batch.submission?.replies.length ?? 0,
+      comparable: !!sent.tree && !!answer?.tree,
+    };
+  });
+}
+
+/** The revisions a round compares: the one its batch was sent at and the one that answered it. */
+export function roundRevisions(review: ReviewSession, batchId: string): { number: number; from: Revision; to: Revision } {
+  const index = review.batches.findIndex(batch => batch.id === batchId);
+  if (index < 0) throw new AgentReviewError('missing', 'Unknown batch');
+  const { revisionId, submission } = review.batches[index];
+  if (!submission) throw new AgentReviewError('conflict', 'This round has no answer yet');
+  return { number: index + 1, from: revisionOf(review, revisionId), to: revisionOf(review, submission.revisionId) };
 }
 
 export function requireOpen(review: ReviewSession) {

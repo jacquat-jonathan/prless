@@ -24,7 +24,10 @@ it('decodes each review endpoint and uses the same authenticated context for all
     id: review, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: batch,
     revisions: [{ id: revision, branch: 'main', capturedAt: '2026-01-01' }],
     replies: [{ id, commentId: id, batchId: batch, revisionId: revision, text: 'Fixed', author: 'agent', outcome: 'fixed' }],
-    rounds: [{ batchId: batch, number: 1, sentRevisionId: revision, submittedRevisionId: revision, summary: 'Fixed it.' }],
+    rounds: [{
+      batchId: batch, number: 1, sentRevisionId: revision, submittedRevisionId: revision, summary: 'Fixed it.',
+      sentAt: '2026-01-01T00:00:00.000Z', answeredAt: '2026-01-01T00:05:00.000Z', replies: 1, comparable: true,
+    }],
   };
   const diff = { branch: 'main', files: [], comments: [], viewed: {} };
   const closure = { by: 'reviewer', verdict: 'approved-commit', note: 'Squash first', at: '2026-01-01T00:00:00.000Z' };
@@ -116,4 +119,19 @@ it('checks for agent-only updates between Git events and releases both subscript
   vi.advanceTimersByTime(4000);
   expect(onChange).toHaveBeenCalledTimes(2);
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('reads the changes of a round with the reviewer token and refuses a malformed answer', async () => {
+  const changes = { kind: 'changes', batchId: batch, number: 1, sentAt: '2026-01-01T00:00:00.000Z', answeredAt: '2026-01-01T00:05:00.000Z', files: [] };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(changes))
+    .mockResolvedValueOnce(Response.json({ kind: 'changes', batchId: batch, number: 1 }));
+  vi.stubGlobal('fetch', fetch);
+  const agent = createAgentClient(review, 'token', base);
+  await expect(agent.round('a/b')).resolves.toEqual(changes);
+  await expect(agent.round(batch)).rejects.toThrow('invalid response');
+  expect(fetch.mock.calls.map(([url, init]) => [url, init.method, init.headers.authorization])).toEqual([
+    [`/api/agent/reviews/${review}/rounds/a%2Fb`, 'GET', 'Bearer token'],
+    [`/api/agent/reviews/${review}/rounds/${batch}`, 'GET', 'Bearer token'],
+  ]);
 });

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
-  decodeTarget, isAgentClosure, isAgentJoin, isAgentReview, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentTarget, isAgentWait,
+  decodeTarget, isAgentClosure, isAgentJoin, isAgentReview, isAgentReviewerLink, isAgentRoundChanges, isAgentStatus, isAgentSubmission, isAgentTarget,
+  isAgentWait,
 } from '../src/contracts/http/agent-value';
 
 const status = {
@@ -99,10 +100,13 @@ it('accepts a review with its target and closure, and refuses a malformed or inc
 
 it('accepts reply outcomes and rounds on a review, and refuses unknown outcomes or malformed rounds', () => {
   const reply = { id: randomUUID(), commentId: randomUUID(), batchId: randomUUID(), revisionId: randomUUID(), text: 'Done', author: 'agent' };
-  const round = { batchId: reply.batchId, number: 1, sentRevisionId: randomUUID(), submittedRevisionId: reply.revisionId, summary: 'Renamed it.' };
+  const round = {
+    batchId: reply.batchId, number: 1, sentRevisionId: randomUUID(), submittedRevisionId: reply.revisionId, summary: 'Renamed it.',
+    sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 2, comparable: true,
+  };
   const review = {
     id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null,
-    revisions: [], replies: [reply, { ...reply, id: randomUUID(), outcome: 'question' }], rounds: [round, { ...round, number: 2, submittedRevisionId: null, summary: null }],
+    revisions: [], replies: [reply, { ...reply, id: randomUUID(), outcome: 'question' }], rounds: [round, { ...round, number: 2, submittedRevisionId: null, summary: null, answeredAt: null, replies: 0, comparable: false }],
   };
   expect(isAgentReview(review)).toBe(true);
   for (const outcome of ['fixed', 'wont-fix', 'question']) expect(isAgentReview({ ...review, replies: [{ ...reply, outcome }] })).toBe(true);
@@ -112,6 +116,8 @@ it('accepts reply outcomes and rounds on a review, and refuses unknown outcomes 
     ...[
       { batchId: 'batch' }, { number: 0 }, { number: 1.5 }, { sentRevisionId: undefined }, { submittedRevisionId: 'revision' },
       { summary: 1 }, { summary: undefined },
+      { sentAt: undefined }, { sentAt: 'yesterday' }, { answeredAt: undefined }, { answeredAt: 'later' },
+      { replies: -1 }, { replies: 1.5 }, { replies: '1' }, { comparable: 'yes' }, { comparable: undefined },
     ].map(part => ({ rounds: [{ ...round, ...part }] })),
     { rounds: ['round'] },
   ]) {
@@ -152,5 +158,23 @@ it('accepts a closure answer only with a valid closure', () => {
     { closed: true, closure: { ...closure, by: 'agent', verdict: 'approved' } },
   ]) {
     expect(isAgentClosure(value), JSON.stringify(value)).toBe(false);
+  }
+});
+
+it('accepts the changes of a round or its absence, and refuses anything else', () => {
+  const file = { path: 'b.txt', status: 'modified', added: 1, removed: 1, hunks: [], collapsedByDefault: false, hash: 'h' };
+  const changes = {
+    kind: 'changes', batchId: randomUUID(), number: 2, sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', files: [file],
+  };
+  const unavailable = { kind: 'unavailable', batchId: randomUUID(), number: 1 };
+  expect(isAgentRoundChanges(changes)).toBe(true);
+  expect(isAgentRoundChanges({ ...changes, files: [] })).toBe(true);
+  expect(isAgentRoundChanges(unavailable)).toBe(true);
+  for (const value of [
+    null, [], { ...changes, kind: 'other' }, { ...changes, batchId: 'batch' }, { ...changes, number: 0 }, { ...changes, number: 1.5 },
+    { ...changes, sentAt: 'soon' }, { ...changes, answeredAt: null }, { ...changes, files: undefined }, { ...changes, files: [{ ...file, status: 'gone' }] },
+    { ...unavailable, batchId: undefined }, { ...unavailable, number: -1 },
+  ]) {
+    expect(isAgentRoundChanges(value), JSON.stringify(value)).toBe(false);
   }
 });

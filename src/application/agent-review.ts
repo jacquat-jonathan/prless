@@ -1,6 +1,6 @@
 import {
   activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, isReplyOutcome, isVerdict,
-  optionalText, publicReview, publishBatch, publishSubmission,
+  optionalText, publicReview, publishBatch, publishSubmission, roundRevisions,
   requireOpen, sameTarget, sortedReplies, summarizeReview,
   type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type ClosedResult, type Closure, type Commits, type ReviewSession, type Revision,
   type Verdict,
@@ -22,6 +22,12 @@ export type AgentStatus = AgentReviewSummary & { reviewerConnected: boolean };
 export type AgentSubmissionInput = { replies: AgentReplyInput[]; summary?: string };
 export type AgentSubmission = { kind: 'submitted'; reviewId: string; batchId: string; revisionId: string; warning?: string };
 
+/** What the agent changed during one round: the files between the snapshot sent and the one that answered,
+ *  or `unavailable` when either snapshot is missing (rounds recorded before snapshots, or a failed one). */
+export type AgentRoundChanges =
+  | { kind: 'changes'; batchId: string; number: number; sentAt: string; answeredAt: string; files: FileDiff[] }
+  | { kind: 'unavailable'; batchId: string; number: number };
+
 export type AgentReviewStorage = {
   load(id: string): Promise<ReviewSession | undefined>;
   save(review: ReviewSession): Promise<void>;
@@ -33,6 +39,8 @@ type Dependencies = {
   capture: (path: string, target: CompareTarget) => Promise<Capture>;
   /** The id of a snapshot of what `target` shows, kept outside the repository, or null when none could be taken. */
   snapshotTree: (path: string, reviewId: string, target: CompareTarget) => Promise<string | null>;
+  /** The files that differ between two snapshots of a review. */
+  compareTrees: (path: string, reviewId: string, from: string, to: string) => Promise<FileDiff[]>;
   reanchor: (comment: Comment, files: FileDiff[]) => Comment;
   newId: () => string;
   now: () => string;
@@ -144,6 +152,14 @@ export function createAgentReviews(dependencies: Dependencies) {
       reviewerSeen.set(id, clock());
       const agentConnected = waiting.has(id) || clock() - (lastSeen.get(id) ?? -Infinity) < 3_000;
       return { ...publicReview(review), agentConnected };
+    },
+    /** The changes of one answered round, for the reviewer; it only reads, so it waits for nothing. */
+    async roundChanges(id: string, token: string, batchId: string): Promise<AgentRoundChanges> {
+      const review = await load(id, 'reviewer', token);
+      const { number, from, to } = roundRevisions(review, batchId);
+      if (!from.tree || !to.tree) return { kind: 'unavailable', batchId, number };
+      const files = await dependencies.compareTrees(review.repoPath, review.id, from.tree, to.tree);
+      return { kind: 'changes', batchId, number, sentAt: from.capturedAt, answeredAt: to.capturedAt, files };
     },
     async status(id: string, token: string): Promise<AgentStatus> {
       const review = await load(id, 'agent', token);

@@ -33,6 +33,7 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
     pendingTransactions,
     storage: { load, save },
     snapshotTree: async () => null,
+    compareTrees: async () => [],
     capture,
     reanchor,
     newId: () => `00000000-0000-4000-8000-${String(identity--).padStart(12, '0')}`,

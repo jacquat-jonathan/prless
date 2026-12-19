@@ -72,6 +72,7 @@ function harness() {
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: { load, save },
     snapshotTree: async () => null,
+    compareTrees: async () => [],
     capture,
     reanchor: (comment: Comment) => comment,
     newId: () => `00000000-0000-4000-8000-${String(identity--).padStart(12, '0')}`,
@@ -118,6 +119,7 @@ describe('reply outcomes and round summaries', () => {
     expect(inspected.rounds).toEqual([{
       batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId,
       submittedRevisionId: stored.batches[0].submission!.revisionId, summary: 'Renamed the helper.',
+      sentAt: '2026-01-01T00:00:00.000Z', answeredAt: '2026-01-01T00:00:00.000Z', replies: 4, comparable: false,
     }]);
   });
 
@@ -195,14 +197,14 @@ describe('reply outcomes and round summaries', () => {
   it('numbers the rounds from one, in batch order, with the active one not yet submitted', async () => {
     const { service, reviewId, reviewerToken, agentToken, comments: [one], sent } = await batchOfFour();
     expect((await service.inspect(reviewId, reviewerToken)).rounds).toEqual([
-      { batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: null, summary: null },
+      { batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: null, summary: null, sentAt: '2026-01-01T00:00:00.000Z', answeredAt: null, replies: 0, comparable: false },
     ]);
     const first = await service.submit(reviewId, agentToken, sent.batchId, { replies: [{ commentId: one.id, text: 'Done', outcome: 'fixed' }] });
     const next = await service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'More' });
     const second = await service.send(reviewId, reviewerToken, [next.id]);
     expect((await service.inspect(reviewId, reviewerToken)).rounds).toEqual([
-      { batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: first.revisionId, summary: null },
-      { batchId: second.batchId, number: 2, sentRevisionId: second.revisionId, submittedRevisionId: null, summary: null },
+      { batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: first.revisionId, summary: null, sentAt: '2026-01-01T00:00:00.000Z', answeredAt: '2026-01-01T00:00:00.000Z', replies: 1, comparable: false },
+      { batchId: second.batchId, number: 2, sentRevisionId: second.revisionId, submittedRevisionId: null, summary: null, sentAt: '2026-01-01T00:00:00.000Z', answeredAt: null, replies: 0, comparable: false },
     ]);
   });
 

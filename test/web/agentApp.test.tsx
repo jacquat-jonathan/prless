@@ -155,7 +155,10 @@ it('shows the rounds card with outcome badges once the agent answers', async () 
   api.inspect.mockResolvedValue({
     ...agent,
     replies: [{ id: 'reply', commentId: 'one', batchId: 'batch', revisionId: 'answer', text: 'Renamed', author: 'agent', outcome: 'fixed' }],
-    rounds: [{ batchId: 'batch', number: 1, sentRevisionId: 'sent', submittedRevisionId: 'answer', summary: 'Renamed the helper.' }],
+    rounds: [{
+      batchId: 'batch', number: 1, sentRevisionId: 'sent', submittedRevisionId: 'answer', summary: 'Renamed the helper.',
+      sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 1, comparable: true,
+    }],
   });
   const rounds = await screen.findByRole('region', { name: 'Agent rounds' }, { timeout: 4000 });
   expect(rounds.textContent).toContain('Round 1 · Agent');

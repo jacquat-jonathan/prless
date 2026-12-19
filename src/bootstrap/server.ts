@@ -12,7 +12,7 @@ import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
 import { createAgentReviewStorage } from '../adapters/out/filesystem/agent-store';
 import { parseDiff } from '../adapters/out/git/parse';
-import { snapshotTarget } from '../adapters/out/git/snapshot';
+import { diffSnapshots, snapshotTarget } from '../adapters/out/git/snapshot';
 import { folderPicker, type PickFolder } from '../adapters/out/os/folder-picker';
 
 export function createApp(opts: {
@@ -52,6 +52,7 @@ export function createApp(opts: {
       appendLog(opts.dataDir, 'WARN', `agent snapshot of review ${reviewId} failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }),
+    compareTrees: async (path, reviewId, from, to) => parseDiff(await diffSnapshots(path, snapshotStore(reviewId), from, to)),
     reanchor,
     newId: randomUUID,
     now: () => new Date().toISOString(),

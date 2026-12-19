@@ -481,3 +481,58 @@ it('records a snapshot tree with each batch and answer in the data directory, an
     await failing.close();
   }
 });
+
+it('serves the reviewer what the agent changed in a round, and nobody else', async () => {
+  const review = await servedReview({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+  try {
+    await review.repo.write('a.txt', 'reviewed\n');
+    const sent = await review.send();
+    const rounds = `${review.protocol}/rounds/${sent.batchId}`;
+    await review.request(rounds, 409, review.reviewer);
+    // The agent edits b.txt; a.txt stays as it was when the comments were sent.
+    await review.repo.write('b.txt', 'fixed\n');
+    await review.submit(sent.batchId, sent.commentId, 'Fixed b.\nMore detail.');
+    const changes = await review.request(rounds, 200, review.reviewer);
+    expect(changes).toMatchObject({ kind: 'changes', batchId: sent.batchId, number: 1, sentAt: expect.any(String), answeredAt: expect.any(String) });
+    expect(changes.files.map(({ path, status, added, removed }: { path: string; status: string; added: number; removed: number }) => [path, status, added, removed]))
+      .toEqual([['b.txt', 'modified', 1, 1]]);
+    expect((await review.request(review.protocol, 200, review.reviewer)).rounds).toEqual([{
+      batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: expect.any(String), summary: 'Fixed b.\nMore detail.',
+      sentAt: changes.sentAt, answeredAt: changes.answeredAt, replies: 1, comparable: true,
+    }]);
+    expect(await review.request(rounds, 403, review.agentToken)).toEqual({ code: 'agent_review_forbidden', error: 'Invalid review credentials' });
+    await review.request(rounds, 403, null);
+    expect(await review.request(`${review.protocol}/rounds/00000000-0000-4000-8000-000000000000`, 404, review.reviewer))
+      .toEqual({ code: 'agent_review_missing', error: 'Unknown batch' });
+    expect(await review.request(`${review.protocol}/rounds/not-a-batch`, 400, review.reviewer)).toEqual({ code: 'agent_review_invalid', error: 'Unknown batch id' });
+    await review.request(`${review.protocol}/rounds/${sent.batchId}/more`, 404, review.reviewer);
+    await review.request(rounds, 404, review.reviewer, {});
+
+    // A review stored before snapshots were taken has rounds that cannot be shown.
+    const file = join(review.dataDir, 'agent-reviews', `${review.reviewId}.json`);
+    const stored = JSON.parse(await readFile(file, 'utf8')) as { revisions: { tree?: string }[] };
+    for (const revision of stored.revisions) delete revision.tree;
+    await writeFile(file, JSON.stringify(stored));
+    expect(await review.request(rounds, 200, review.reviewer)).toEqual({ kind: 'unavailable', batchId: sent.batchId, number: 1 });
+    expect((await review.request(review.protocol, 200, review.reviewer)).rounds[0].comparable).toBe(false);
+  } finally {
+    await review.close();
+  }
+});
+
+it('shows a round of a branch review in which the agent committed its fix', async () => {
+  const review = await servedReview({ 'a.txt': 'one\n', 'b.txt': 'two\n' }, { mode: 'branch', base: 'main' });
+  try {
+    await review.repo.git('checkout', '-q', '-b', 'feature');
+    await review.repo.write('a.txt', 'feature work\n');
+    await review.repo.git('commit', '-q', '-am', 'feature');
+    const sent = await review.send();
+    await review.repo.write('b.txt', 'fixed\n');
+    await review.repo.git('commit', '-q', '-am', 'fix b');
+    await review.submit(sent.batchId, sent.commentId);
+    const changes = await review.request(`${review.protocol}/rounds/${sent.batchId}`, 200, review.reviewer);
+    expect(changes.files.map((file: { path: string }) => file.path)).toEqual(['b.txt']);
+  } finally {
+    await review.close();
+  }
+});
