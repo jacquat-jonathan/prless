@@ -382,7 +382,7 @@ describe('review session', () => {
   it('keeps a post-send inspection error until a later inspection succeeds', async () => {
     const { client } = setup();
     const state = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
-    const agent = { inspect: vi.fn().mockResolvedValueOnce(state).mockRejectedValueOnce(new Error('inspection failed')).mockResolvedValue({ ...state, activeBatchId: 'batch' }), send: vi.fn().mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }), close: vi.fn(), setTarget: vi.fn() };
+    const agent = { inspect: vi.fn().mockResolvedValueOnce(state).mockRejectedValueOnce(new Error('inspection failed')).mockResolvedValue({ ...state, activeBatchId: 'batch' }), send: vi.fn().mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
     await vi.waitFor(() => expect(session.getState().agent).not.toBeNull());
@@ -398,7 +398,7 @@ describe('review session', () => {
     const stale = deferred<import('../../src/contracts/http/agent-contract').AgentReview>();
     const sending = deferred<{ batchId: string; revisionId: string }>();
     const before = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
-    const agent = { inspect: vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ ...before, activeBatchId: 'batch' }), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn() };
+    const agent = { inspect: vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ ...before, activeBatchId: 'batch' }), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     void session.initialize();
     const first = session.sendToAgent();
@@ -419,7 +419,7 @@ describe('review session', () => {
     const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
     const closure = { by: 'reviewer' as const, verdict: 'dismissed' as const, note: 'Not this way', at: '2026-01-01T00:00:00.000Z' };
     const agent = {
-      inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), setTarget: vi.fn(),
+      inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), setTarget: vi.fn(), round: vi.fn(),
       close: vi.fn().mockResolvedValue({ closed: true, closure }),
     };
     const session = createSession(client, { agent, preferred: 'a' });
@@ -439,7 +439,7 @@ describe('review session', () => {
     const { client } = setup();
     const sending = deferred<{ batchId: string; revisionId: string }>();
     const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
-    const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn() };
+    const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
     session.activate('a', { mode: 'uncommitted' });
@@ -465,7 +465,7 @@ describe('the compared range of an agent review', () => {
     client.repos.mockResolvedValue([{ id: 'a', path: '/a', name: 'A' }]);
     const agent = {
       inspect: vi.fn<() => Promise<Review>>().mockReturnValueOnce(Promise.resolve(first)),
-      send: vi.fn(), close: vi.fn(), setTarget: vi.fn(),
+      send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn(),
     };
     const session = createSession(client, { agent, preferred: 'a', query: { mode: 'uncommitted' } });
     return { client, agent, session };
@@ -651,5 +651,97 @@ describe('reading working-tree files', () => {
     client.addRepo.mockResolvedValue({ id: 'c' });
     expect(await session.addRepo('/c')).toBe(true);
     await vi.waitFor(() => expect(client.diff).toHaveBeenCalledWith('c', { mode: 'branch', base: 'trunk' }));
+  });
+});
+
+describe('round changes', () => {
+  const round = (number: number, comparable = true, answered = true) => ({
+    batchId: `batch-${number}`, number, sentRevisionId: `sent-${number}`, submittedRevisionId: answered ? `answer-${number}` : null, summary: null,
+    sentAt: '2026-01-01T10:00:00.000Z', answeredAt: answered ? '2026-01-01T10:05:00.000Z' : null, replies: 1, comparable,
+  });
+  const file = { path: 'b.txt', status: 'modified' as const, added: 1, removed: 1, hunks: [], collapsedByDefault: false, hash: 'h' };
+  const changes = (number: number) => ({
+    kind: 'changes' as const, batchId: `batch-${number}`, number, sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', files: [file],
+  });
+  async function agentSession(rounds: ReturnType<typeof round>[]) {
+    const { client } = setup();
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds };
+    const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
+    const session = createSession(client, { agent, preferred: 'a' });
+    await session.initialize();
+    return { session, agent, client };
+  }
+
+  it('loads a round, then shows it, and keeps it so a second look asks the server nothing', async () => {
+    const { session, agent } = await agentSession([round(1)]);
+    const loading = deferred<ReturnType<typeof changes>>();
+    agent.round.mockReturnValueOnce(loading.promise);
+    const shown = session.showRound('batch-1');
+    expect(session.getState().round).toEqual({ batchId: 'batch-1', number: 1, status: 'loading', files: [], error: null });
+    loading.resolve(changes(1));
+    await shown;
+    expect(session.getState().round).toEqual({ batchId: 'batch-1', number: 1, status: 'ready', files: [file], error: null });
+    await session.showRound(null);
+    expect(session.getState().round).toBeNull();
+    await session.showRound('batch-1');
+    expect(session.getState().round?.status).toBe('ready');
+    expect(agent.round).toHaveBeenCalledTimes(1);
+    expect(agent.round).toHaveBeenCalledWith('batch-1');
+    session.dispose();
+  });
+
+  it('shows the latest answer to a quick switch between rounds, not a late one', async () => {
+    const { session, agent } = await agentSession([round(1), round(2)]);
+    const first = deferred<ReturnType<typeof changes>>();
+    agent.round.mockReturnValueOnce(first.promise).mockResolvedValueOnce(changes(2));
+    const one = session.showRound('batch-1');
+    await session.showRound('batch-2');
+    first.resolve(changes(1));
+    await one;
+    expect(session.getState().round).toMatchObject({ batchId: 'batch-2', number: 2, status: 'ready' });
+    session.dispose();
+  });
+
+  it('shows a round that cannot be shown as unavailable, and a failure as an error that a retry can clear', async () => {
+    const { session, agent } = await agentSession([round(1, false), round(2)]);
+    agent.round.mockResolvedValueOnce({ kind: 'unavailable', batchId: 'batch-1', number: 1 });
+    await session.showRound('batch-1');
+    expect(session.getState().round).toEqual({ batchId: 'batch-1', number: 1, status: 'unavailable', files: [], error: null });
+    agent.round.mockRejectedValueOnce(new Error('git failed')).mockResolvedValueOnce(changes(2));
+    await session.showRound('batch-2');
+    expect(session.getState().round).toEqual({ batchId: 'batch-2', number: 2, status: 'error', files: [], error: 'git failed' });
+    await session.showRound('batch-2');
+    expect(session.getState().round?.status).toBe('ready');
+    session.dispose();
+  });
+
+  it('toggles the latest answered round, and does nothing when it cannot be shown', async () => {
+    const { session, agent } = await agentSession([round(1), round(2), round(3, false, false)]);
+    agent.round.mockResolvedValue(changes(2));
+    await session.showLatestRound();
+    expect(session.getState().round?.batchId).toBe('batch-2');
+    await session.showLatestRound();
+    expect(session.getState().round).toBeNull();
+    session.dispose();
+
+    const unavailable = await agentSession([round(1), round(2, false)]);
+    await unavailable.session.showLatestRound();
+    expect(unavailable.session.getState().round).toBeNull();
+    expect(unavailable.agent.round).not.toHaveBeenCalled();
+    await unavailable.session.showRound('batch-1');
+    await unavailable.session.showLatestRound();
+    expect(unavailable.session.getState().round).toBeNull();
+    unavailable.session.dispose();
+  });
+
+  it('shows nothing outside an agent review or after disposal', async () => {
+    const { session } = setup();
+    await session.showRound('batch-1');
+    await session.showLatestRound();
+    expect(session.getState().round).toBeNull();
+    const agentOne = await agentSession([round(1)]);
+    agentOne.session.dispose();
+    await agentOne.session.showRound('batch-1');
+    expect(agentOne.agent.round).not.toHaveBeenCalled();
   });
 });

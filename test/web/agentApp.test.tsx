@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import type { AgentReview } from '../../src/contracts/http/agent-contract';
 import { createSession, type SessionClient } from '../../src/application/session';
 
-const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn(), setTarget: vi.fn() }));
+const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() }));
 import { createBrowserSession } from '../../src/bootstrap/browser';
 import { App } from '../../src/adapters/in/preact/App';
 
@@ -201,4 +201,66 @@ it('shows no closure note while the review is open', async () => {
   await screen.findByText('Feedback');
   expect(screen.queryByRole('note')).toBeNull();
   expect(screen.getByRole('status', { name: 'No agent connected' })).toBeTruthy();
+});
+
+const answeredRound = (comparable = true) => ({
+  batchId: 'batch', number: 1, sentRevisionId: 'sent', submittedRevisionId: 'answer', summary: 'Changed **b**.',
+  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 1, comparable,
+});
+const roundFile = { path: 'b.txt', hash: 'r', status: 'modified' as const, added: 1, removed: 1, collapsedByDefault: false, hunks: [] };
+
+it('shows a round\'s changes from the picker, the rounds card and the d key, and goes back with the strip, the picker or Esc', async () => {
+  const { agent } = harness();
+  await screen.findByText('Feedback');
+  expect(screen.queryByRole('combobox', { name: 'Changes shown' })).toBeNull();
+  api.inspect.mockResolvedValue({ ...agent, rounds: [answeredRound()] });
+  api.round.mockResolvedValue({ kind: 'changes', batchId: 'batch', number: 1, sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', files: [roundFile] });
+  const picker = await screen.findByRole('combobox', { name: 'Changes shown' }, { timeout: 4000 });
+  fireEvent.click(picker);
+  fireEvent.click(screen.getByRole('option', { name: /Round 1 changes/ }));
+  const strip = await screen.findByRole('region', { name: 'Round changes' });
+  expect(api.round).toHaveBeenCalledWith('batch');
+  expect(strip.textContent).toContain('Round 1');
+  await screen.findByRole('heading', { name: '1 changed file' });
+  expect(screen.queryByRole('region', { name: 'Agent rounds' })).toBeNull();
+  expect((screen.getByRole('button', { name: 'General comment' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(picker.textContent).toBe('Round 1 changes');
+  fireEvent.click(within(strip).getByRole('button', { name: 'Back to all changes' }));
+  await screen.findByText('Feedback');
+
+  fireEvent.click(await screen.findByRole('button', { name: 'View round 1 changes' }));
+  await screen.findByRole('region', { name: 'Round changes' });
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await screen.findByRole('region', { name: 'Agent rounds' });
+
+  fireEvent.keyDown(document, { key: 'd' });
+  await screen.findByRole('region', { name: 'Round changes' });
+  fireEvent.keyDown(document, { key: 'd' });
+  await screen.findByRole('region', { name: 'Agent rounds' });
+  expect(api.round).toHaveBeenCalledTimes(1);
+});
+
+it('leaves a round for the same file in all changes', async () => {
+  const { agent, client } = harness();
+  (client.diff as ReturnType<typeof vi.fn>).mockResolvedValue({ branch: 'main', files: [file, roundFile], comments: [], viewed: {} });
+  api.inspect.mockResolvedValue({ ...agent, rounds: [answeredRound()] });
+  api.round.mockResolvedValue({ kind: 'changes', batchId: 'batch', number: 1, sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', files: [roundFile] });
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  fireEvent.click(await screen.findByRole('button', { name: 'View round 1 changes' }, { timeout: 4000 }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open b.txt in all changes' }));
+  await screen.findByRole('region', { name: 'Agent rounds' });
+  await waitFor(() => expect(scroll).toHaveBeenCalled());
+  expect(scroll.mock.contexts.at(-1)).toBe(document.getElementById('file-1'));
+});
+
+it('keeps a round that cannot be shown out of reach of the card and the d key', async () => {
+  const { agent } = harness();
+  api.inspect.mockResolvedValue({ ...agent, rounds: [answeredRound(false)] });
+  const button = await screen.findByRole('button', { name: 'View round 1 changes' }, { timeout: 4000 }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  fireEvent.keyDown(document, { key: 'd' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(api.round).not.toHaveBeenCalled();
+  expect(screen.queryByRole('region', { name: 'Round changes' })).toBeNull();
 });

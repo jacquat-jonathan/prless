@@ -1,6 +1,7 @@
 import type { CommentStatusAction } from '../domain/comment';
 import type { Comment, FileDiff } from '../domain/types';
 import type { AgentReview, Closure, Verdict } from '../domain/agent-review';
+import type { AgentRoundChanges } from './agent-review';
 import { buildPrompt, commentsForPrompt, type PromptOptions } from '../domain/prompt';
 import type { Branches, DiffResponse, NewComment, Query, RepoInfo } from './review-model';
 import { startDraft, type Draft } from './draft';
@@ -15,6 +16,16 @@ export type AgentPort = {
   close(input: { verdict: Verdict; note?: string }): Promise<{ closed: true; closure: Closure }>;
   /** Changes the range the review compares; refused while a batch is out or once the review is closed. */
   setTarget(target: Query): Promise<{ target: Query }>;
+  /** What the agent changed in one answered round. */
+  round(batchId: string): Promise<AgentRoundChanges>;
+};
+/** The round shown instead of all changes, read-only: loading, its files, unavailable (no snapshots) or failed. */
+export type RoundView = {
+  batchId: string;
+  number: number;
+  status: 'loading' | 'ready' | 'unavailable' | 'error';
+  files: FileDiff[];
+  error: string | null;
 };
 export type SessionOptions = {
   agent?: AgentPort; bindingMissing?: boolean; reviewId?: string; preferred?: string | null; query?: Query;
@@ -44,6 +55,8 @@ export type SessionState = {
   agent: AgentReview | null;
   agentError: string | null;
   agentBusy: boolean;
+  /** The round whose changes are shown instead of all changes, or null. */
+  round: RoundView | null;
 };
 const keyFor = (id: string, q: Query, branch = '') =>
   JSON.stringify([id, q.mode, q.base ?? '', q.head ?? '', q.mode === 'branch' ? branch : '']);
@@ -67,6 +80,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     agent: null,
     agentError: null,
     agentBusy: false,
+    round: null,
   };
   const listeners = new Set<() => void>();
   const drafts = new Map<string, Drafts>();
@@ -84,6 +98,9 @@ export function createSession(client: SessionClient, options: SessionOptions = {
   let agentTimer: ReturnType<typeof setInterval> | undefined;
   let inspectSequence = 0;
   let agentErrorKind: 'inspect' | 'action' | null = null;
+  // A round never changes once answered, so what the server said about it is kept for the session.
+  const rounds = new Map<string, AgentRoundChanges>();
+  let roundSequence = 0;
   /** The repository of the agent review, once the repositories are known; the review's target decides its range. */
   let agentRepo: string | undefined;
   const publish = (patch: Partial<SessionState>) => {
@@ -264,6 +281,30 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     }
     return true;
   };
+  const roundView = (changes: AgentRoundChanges): RoundView => ({
+    batchId: changes.batchId, number: changes.number, status: changes.kind === 'changes' ? 'ready' : 'unavailable',
+    files: changes.kind === 'changes' ? changes.files : [], error: null,
+  });
+  /** Shows one round's changes, or all changes again with null. A failure is shown in place and not kept. */
+  const showRound = async (batchId: string | null): Promise<void> => {
+    if (!options.agent || disposed) return;
+    const seq = ++roundSequence;
+    const kept = batchId === null ? undefined : rounds.get(batchId);
+    if (batchId === null || kept) {
+      publish({ round: kept ? roundView(kept) : null });
+      return;
+    }
+    const number = state.agent?.rounds.find((round) => round.batchId === batchId)?.number ?? 0;
+    publish({ round: { batchId, number, status: 'loading', files: [], error: null } });
+    try {
+      const changes = await options.agent.round(batchId);
+      if (disposed || seq !== roundSequence) return;
+      rounds.set(batchId, changes);
+      publish({ round: roundView(changes) });
+    } catch (error) {
+      if (!disposed && seq === roundSequence) publish({ round: { batchId, number, status: 'error', files: [], error: message(error) } });
+    }
+  };
   const promptNow = (options?: PromptOptions): { ids: string[]; text: string } | null => {
     const { data, repos, repoId, query } = state;
     if (!repoId || !data) return null;
@@ -304,6 +345,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       };
     },
     dispose: () => {
+      rounds.clear();
       stop();
       if (agentTimer) clearInterval(agentTimer);
       disposed = true;
@@ -336,6 +378,13 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       if (id !== state.repoId) activate(id, { mode: state.query.mode });
     },
     refresh: load,
+    showRound,
+    /** Shows the latest answered round, or goes back to all changes when a round is shown. */
+    showLatestRound: async (): Promise<void> => {
+      if (state.round) return showRound(null);
+      const latest = state.agent?.rounds.filter((round) => round.answeredAt !== null).at(-1);
+      if (latest?.comparable) await showRound(latest.batchId);
+    },
     sendToAgent: (ids?: string[]) =>
       agentAction(() => options.agent!.send(ids ?? commentsForPrompt(state.data?.comments ?? []).map((comment) => comment.id))),
     closeAgentReview: (verdict: Verdict, note?: string) =>

@@ -36,6 +36,8 @@ export type CommandDeps = {
   toggleLayout: () => void;
   toggleSidebar?: () => void;
   pickBase?: (() => void) | null;
+  /** Undefined outside agent reviews; null when there is no round to show and none is shown. */
+  toggleRound?: (() => void) | null;
   refresh: () => void;
 };
 
@@ -90,6 +92,10 @@ export function buildCommands(d: CommandDeps): Command[] {
       id: 'copy-prompt', title: `Preview and copy the prompt (${d.openCount})`, group: 'Review', key: 'y',
       enabled: !!d.openPrompt && d.openCount > 0, run: () => d.openPrompt?.(),
     },
+    ...(d.toggleRound !== undefined ? [{
+      id: 'round-changes', title: 'Show the latest round\'s changes / back to all changes', group: 'Review' as const, key: 'd',
+      enabled: !!d.toggleRound, run: () => d.toggleRound?.(),
+    }] : []),
     { id: 'refresh', title: 'Refresh the diff', group: 'Review', key: 'r', enabled: true, run: d.refresh },
     { id: 'toggle-layout', title: 'Switch between unified and split', group: 'View', key: 'l', enabled: true, run: d.toggleLayout },
     ...(d.toggleSidebar ? [{ id: 'toggle-sidebar', title: 'Show / hide the file sidebar', group: 'View' as const, key: '[', enabled: true, run: d.toggleSidebar }] : []),

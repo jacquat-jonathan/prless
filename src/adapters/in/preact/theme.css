@@ -246,6 +246,13 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .agent-rounds .round-summary.muted { margin: 0; color: var(--muted); }
 .agent-rounds details > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .agent-rounds details .round { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border); }
+.agent-rounds .round-changes { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+.round-strip { display: flex; align-items: flex-start; gap: 12px; margin: 16px 24px 0; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; font-size: 14px; line-height: 1.5; }
+.round-strip-text { flex: 1; min-width: 0; }
+.round-strip .round-summary { margin-top: 4px; color: var(--muted); }
+.round-strip > button { flex: none; }
+.dropdown-option:disabled { opacity: 0.5; cursor: not-allowed; }
+.dropdown-option:disabled:hover { background: transparent; }
 .row, .half { position: relative; }
 .line-add { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); z-index: 1; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; font: 600 16px/22px var(--code-font); text-align: center; opacity: 0; } /* z-index stays below the sticky file header (5) */
 .row:hover .line-add, .half:hover .line-add, .line-add:focus-visible { opacity: 1; }
