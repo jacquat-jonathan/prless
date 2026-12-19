@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSession } from '../../src/application/session';
+import { CANCELLED_INVITATION_NOTE, createSession, invitationCommand, invitationMessage } from '../../src/application/session';
 import type { DiffResponse } from '../../src/contracts/http/review-contract';
 
 const snapshot = (branch: string): DiffResponse => ({ branch, files: [], comments: [], viewed: {} });
@@ -821,5 +821,73 @@ describe('answer detection', () => {
     expect(session.getState().answer).toBeNull();
     await opened;
     done();
+  });
+});
+
+describe('inviting an agent', () => {
+  const invited = { reviewId: 'review', repoId: 'a', reviewerToken: 'r'.repeat(43), invitation: `review.${'c'.repeat(43)}` };
+
+  it('starts an agent review of the current repository and range, then enters it', async () => {
+    const { client } = setup();
+    const inviteAgent = vi.fn().mockResolvedValue(invited);
+    const enterAgentReview = vi.fn();
+    const session = createSession({ ...client, inviteAgent }, { enterAgentReview });
+    expect(session.canInvite).toBe(true);
+    expect(await session.inviteAgent()).toBe('Nothing to invite into');
+    session.activate('a', { mode: 'branch', base: 'main' });
+    expect(await session.inviteAgent()).toBeNull();
+    expect(inviteAgent).toHaveBeenCalledExactlyOnceWith('a', { mode: 'branch', base: 'main' });
+    expect(enterAgentReview).toHaveBeenCalledExactlyOnceWith(invited);
+    inviteAgent.mockRejectedValueOnce(new Error('This checkout already has an open agent review (x).'));
+    expect(await session.inviteAgent()).toBe('This checkout already has an open agent review (x).');
+    expect(session.getState().error).toBeNull();
+    expect(enterAgentReview).toHaveBeenCalledOnce();
+    session.dispose();
+    expect(await session.inviteAgent()).toBe('Nothing to invite into');
+    expect(inviteAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('invites nothing without a way to start or enter an agent review', async () => {
+    const { client } = setup();
+    const inviteAgent = vi.fn().mockResolvedValue(invited);
+    for (const session of [createSession(client, { enterAgentReview: vi.fn() }), createSession({ ...client, inviteAgent })]) {
+      session.activate('a', { mode: 'uncommitted' });
+      expect(session.canInvite).toBe(false);
+      expect(await session.inviteAgent()).toBe('Nothing to invite into');
+    }
+    expect(inviteAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the invitation it was given, and cancels it by closing the review as dismissed before leaving', async () => {
+    const { client } = setup();
+    const agent = {
+      inspect: vi.fn().mockResolvedValue({
+        id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null,
+        awaitingAgent: true, revisions: [], replies: [], rounds: [],
+      }),
+      send: vi.fn(), close: vi.fn().mockResolvedValue({ closed: true, closure: { by: 'reviewer', verdict: 'dismissed', note: null, at: null } }),
+      setTarget: vi.fn(), round: vi.fn(),
+    };
+    const leaveAgentReview = vi.fn();
+    const session = createSession(client, { agent, reviewId: 'review', invitation: invited.invitation, leaveAgentReview });
+    expect(session.getState().invitation).toBe(invited.invitation);
+    expect(createSession(client).getState().invitation).toBeNull();
+    agent.close.mockRejectedValueOnce(new Error('Review is closed'));
+    expect(await session.cancelInvitation()).toBe(false);
+    expect(leaveAgentReview).not.toHaveBeenCalled();
+    expect(await session.cancelInvitation()).toBe(true);
+    expect(agent.close).toHaveBeenLastCalledWith({ verdict: 'dismissed', note: CANCELLED_INVITATION_NOTE });
+    expect(CANCELLED_INVITATION_NOTE).toBe('Cancelled before an agent joined.');
+    expect(leaveAgentReview).toHaveBeenCalledExactlyOnceWith('a');
+    session.dispose();
+  });
+
+  it('words the message and the command to give the agent', () => {
+    const invitation = `review.${'c'.repeat(43)}`;
+    expect(invitationCommand(invitation)).toBe(`prless --agent join --invite ${invitation}`);
+    expect(invitationMessage(invitation)).toBe(
+      `Join my prless review with invitation ${invitation}. Run \`prless --agent join --invite ${invitation}\` in this repository, `
+      + `or call start_review with invite "${invitation}" if you have the prless MCP tools.`,
+    );
   });
 });

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { App } from '../../src/adapters/in/preact/App';
 import { createSession, type SessionClient } from '../../src/application/session';
+import type { DiffResponse } from '../../src/contracts/http/review-contract';
 
 afterEach(() => {
   cleanup();
@@ -160,4 +161,49 @@ it('exposes review controls, saved comments, and retry after copy confirmation f
   expect(clipboard).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByText('Branch vs base'));
   await waitFor(() => expect(client.diff).toHaveBeenCalledWith('repo', { mode: 'branch', base: 'main' }));
+});
+
+it('invites an agent from the classic toolbar with the unresolved comments of the range', async () => {
+  const comment = (id: string, status: 'open' | 'sent' | 'resolved') => ({ id, scope: 'overall' as const, text: `Note ${id}`, status, outdated: false, createdAt: '2026-01-01' });
+  let loaded!: (value: DiffResponse) => void;
+  const invited = { reviewId: 'review', repoId: 'repo', reviewerToken: 't'.repeat(43), invitation: `review.${'c'.repeat(43)}` };
+  const client = {
+    repos: vi.fn().mockResolvedValue([{ id: 'repo', path: '/repo', name: 'Example' }]),
+    branches: vi.fn().mockResolvedValue({ local: [], remote: [], defaultBase: null }),
+    diff: vi.fn(() => new Promise<DiffResponse>((resolve) => { loaded = resolve; })),
+    subscribe: vi.fn().mockReturnValue(vi.fn()),
+    addRepo: vi.fn(), addComment: vi.fn(), editComment: vi.fn(), deleteComment: vi.fn(), changeCommentStatus: vi.fn(), setViewed: vi.fn(),
+    inviteAgent: vi.fn().mockResolvedValue(invited),
+  } satisfies SessionClient;
+  const enterAgentReview = vi.fn();
+  render(<App session={createSession(client, { enterAgentReview })} />);
+  const invite = await screen.findByRole('button', { name: 'Invite agent' }) as HTMLButtonElement;
+  expect(invite.nextElementSibling?.getAttribute('aria-label')).toMatch(/^Copy as prompt/);
+  expect(invite.disabled).toBe(true);
+  await waitFor(() => expect(client.diff).toHaveBeenCalled());
+  loaded({ branch: 'feature', files: [], comments: [comment('a', 'open'), comment('b', 'sent'), comment('c', 'resolved')], viewed: {} });
+  await waitFor(() => expect(invite.disabled).toBe(false));
+  fireEvent.click(invite);
+  const dialog = screen.getByRole('dialog', { name: 'Invite an agent' });
+  expect(within(dialog).getByText(/^Start an agent review of uncommitted changes in this checkout/)).toBeTruthy();
+  expect(within(dialog).getByText('2 unresolved comments go with it and are marked as sent here. Resolved comments stay here.')).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(invite);
+  fireEvent.click(screen.getByRole('button', { name: 'Start agent review' }));
+  await waitFor(() => expect(enterAgentReview).toHaveBeenCalledExactlyOnceWith(invited));
+  expect(client.inviteAgent).toHaveBeenCalledExactlyOnceWith('repo', { mode: 'uncommitted' });
+});
+
+it('offers no invitation where the page cannot start an agent review', async () => {
+  const client = {
+    repos: vi.fn().mockResolvedValue([{ id: 'repo', path: '/repo', name: 'Example' }]),
+    branches: vi.fn().mockResolvedValue({ local: [], remote: [], defaultBase: null }),
+    diff: vi.fn().mockResolvedValue({ branch: 'main', files: [], comments: [], viewed: {} }),
+    subscribe: vi.fn().mockReturnValue(vi.fn()),
+    addRepo: vi.fn(), addComment: vi.fn(), editComment: vi.fn(), deleteComment: vi.fn(), changeCommentStatus: vi.fn(), setViewed: vi.fn(),
+  } satisfies SessionClient;
+  render(<App session={createSession(client)} />);
+  await screen.findByText('No changes to review.');
+  expect((screen.getByRole('button', { name: 'Invite agent' }) as HTMLButtonElement).disabled).toBe(true);
 });

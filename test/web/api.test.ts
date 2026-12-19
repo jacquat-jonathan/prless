@@ -159,3 +159,17 @@ it('loads a working-tree file by its encoded path and checks the response', asyn
   whenFetchReturns(Response.json({}));
   await expect(api.fileLines('repo', 'a')).rejects.toThrow('invalid response');
 });
+
+it('starts an agent review of the comparison with an invitation and checks the answer', async () => {
+  const reviewId = '00000000-0000-4000-8000-000000000001';
+  const invited = { reviewId, repoId: 'repo', reviewerToken: 'r'.repeat(43), invitation: `${reviewId}.${'c'.repeat(43)}` };
+  const fetch = whenFetchReturns(Response.json(invited, { status: 201 }));
+  await expect(api.inviteAgent('repo', { mode: 'branch', base: 'main' })).resolves.toEqual(invited);
+  expect(fetch).toHaveBeenCalledWith('/api/repos/repo/agent-review?mode=branch&base=main', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  });
+  whenFetchReturns(Response.json({ ...invited, invitation: `00000000-0000-4000-8000-000000000002.${'c'.repeat(43)}` }, { status: 201 }));
+  await expect(api.inviteAgent('repo', query)).rejects.toThrow('invalid response');
+  whenFetchReturns(Response.json({ error: 'This checkout already has an open agent review (x).', code: 'agent_review_conflict' }, { status: 409 }));
+  await expect(api.inviteAgent('repo', query)).rejects.toMatchObject({ status: 409, message: 'This checkout already has an open agent review (x).' });
+});

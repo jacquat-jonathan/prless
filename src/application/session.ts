@@ -7,7 +7,7 @@ import type { Branches, DiffResponse, NewComment, Query, RepoInfo } from './revi
 import { startDraft, type Draft } from './draft';
 import type { Side } from './placement';
 
-import type { SessionClient } from './review-client';
+import type { AgentInvitation, SessionClient } from './review-client';
 export type { SessionClient } from './review-client';
 export type AgentPort = {
   inspect(): Promise<AgentReview>;
@@ -29,12 +29,30 @@ export type RoundView = {
 };
 export type SessionOptions = {
   agent?: AgentPort; bindingMissing?: boolean; reviewId?: string; preferred?: string | null; query?: Query;
+  /** The invitation of an agent review this tab started, while it waits for an agent to claim it. */
+  invitation?: string | null;
+  /** Takes the tab to the agent review the page just started, with its reviewer token and invitation. */
+  enterAgentReview?: (invited: AgentInvitation) => void;
+  /** Takes the tab back to the classic review of a repository, or to the start page without one. */
+  leaveAgentReview?: (repoId: string | null) => void;
 };
 
 /** What a reviewer tab without a valid token for the review should do; the agent can mint a fresh link. */
 export function missingReviewerToken(reviewId: string): string {
   return `This tab has no reviewer token for review ${reviewId}. Ask the agent to reopen it, or run prless --agent open ${reviewId}.`;
 }
+/** The command an agent runs to join a review with its invitation. */
+export function invitationCommand(invitation: string): string {
+  return `prless --agent join --invite ${invitation}`;
+}
+
+/** What the reviewer pastes to their agent: the command, and the MCP call for an agent with the prless tools. */
+export function invitationMessage(invitation: string): string {
+  return `Join my prless review with invitation ${invitation}. Run \`${invitationCommand(invitation)}\` in this repository, or call start_review with invite "${invitation}" if you have the prless MCP tools.`;
+}
+
+/** The note an invitation is cancelled with: the review closes as dismissed before any agent saw it. */
+export const CANCELLED_INVITATION_NOTE = 'Cancelled before an agent joined.';
 type TextDraft = { text: string };
 type Drafts = { line: Draft | null; lines: Record<string, Draft>; text: Record<string, TextDraft> };
 export type SessionState = {
@@ -59,6 +77,8 @@ export type SessionState = {
   round: RoundView | null;
   /** The round the agent answered since this page last looked, until the reviewer acknowledges it. */
   answer: AnswerNotice | null;
+  /** The invitation to give an agent, in the tab that started the review; null elsewhere. */
+  invitation: string | null;
 };
 /** An answer from the agent that arrived while the page was open. */
 export type AnswerNotice = { batchId: string; number: number; replies: number };
@@ -86,6 +106,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     agentBusy: false,
     round: null,
     answer: null,
+    invitation: options.invitation ?? null,
   };
   const listeners = new Set<() => void>();
   const drafts = new Map<string, Drafts>();
@@ -413,6 +434,25 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       agentAction(() => options.agent!.send(ids ?? commentsForPrompt(state.data?.comments ?? []).map((comment) => comment.id))),
     closeAgentReview: (verdict: Verdict, note?: string) =>
       agentAction(() => options.agent!.close({ verdict, ...(note === undefined ? {} : { note }) })),
+    /** Whether this page can start an agent review of what it shows and take the tab there. */
+    canInvite: !!client.inviteAgent && !!options.enterAgentReview,
+    /** Starts an agent review of the current repository and range and enters it; resolves an error message or null. */
+    inviteAgent: async (): Promise<string | null> => {
+      const { repoId, query } = state;
+      if (!client.inviteAgent || !options.enterAgentReview || !repoId || disposed) return 'Nothing to invite into';
+      try {
+        options.enterAgentReview(await client.inviteAgent(repoId, query));
+        return null;
+      } catch (error) {
+        return message(error);
+      }
+    },
+    /** Ends a review no agent joined: the reviewer closes it as dismissed, then the tab goes back to the classic review. */
+    cancelInvitation: async (): Promise<boolean> => {
+      const closed = await agentAction(() => options.agent!.close({ verdict: 'dismissed', note: CANCELLED_INVITATION_NOTE }));
+      if (closed) options.leaveAgentReview?.(state.agent?.repoId ?? state.repoId);
+      return closed;
+    },
     /** Compares another range. In an agent review the review keeps the range, so the change goes through it. */
     changeTarget: async (target: Query): Promise<boolean> => {
       if (options.agent) return agentAction(() => options.agent!.setTarget(target));

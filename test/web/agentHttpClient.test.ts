@@ -66,6 +66,8 @@ it('decodes each review endpoint and uses the same authenticated context for all
   expect(fetch.mock.calls.every(([, { headers }]) => headers.authorization === 'Bearer token')).toBe(true);
   await expect(agent.client.changeCommentStatus('a b', query, [id], 'confirmCopy')).rejects.toThrow('Send feedback');
   expect(fetch).toHaveBeenCalledTimes(9);
+  // An agent review starts no other agent review.
+  expect('inviteAgent' in base && createAgentClient(review, 'token', base).client).toMatchObject({ inviteAgent: undefined });
 });
 
 it('rejects wrong-review, malformed and structured error responses', async () => {

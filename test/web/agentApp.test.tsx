@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import type { AgentReview } from '../../src/contracts/http/agent-contract';
-import { createSession, type SessionClient } from '../../src/application/session';
+import { createSession, invitationCommand, invitationMessage, type SessionClient } from '../../src/application/session';
 
 const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() }));
 import { createBrowserSession } from '../../src/bootstrap/browser';
@@ -263,4 +263,124 @@ it('keeps a round that cannot be shown out of reach of the card and the d key', 
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(api.round).not.toHaveBeenCalled();
   expect(screen.queryByRole('region', { name: 'Round changes' })).toBeNull();
+});
+
+const invitedId = '00000000-0000-4000-8000-000000000001';
+const invitation = `${invitedId}.${'c'.repeat(43)}`;
+
+it('takes a classic tab to the agent review it started, with the token and invitation in the fragment only', async () => {
+  history.replaceState(null, '', '/?repo=repo');
+  const invited = { reviewId: invitedId, repoId: 'repo', reviewerToken: 't'.repeat(43), invitation };
+  const fetch = vi.fn(async (url: string) => url.includes('/agent-review')
+    ? Response.json(invited, { status: 201 })
+    : url === '/api/repos' ? Response.json([{ id: 'repo', path: '/repo', name: 'Repository' }])
+      : url.includes('/diff') ? Response.json({ branch: 'main', files: [], comments: [], viewed: {} })
+        : Response.json({ local: [], remote: [], defaultBase: null }));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('EventSource', class { addEventListener() {} close() {} });
+  const navigate = vi.fn();
+  try {
+    const session = createBrowserSession({ navigate });
+    expect(session.canInvite).toBe(true);
+    session.activate('repo', { mode: 'branch', base: 'main' });
+    expect(await session.inviteAgent()).toBeNull();
+    expect(fetch).toHaveBeenCalledWith('/api/repos/repo/agent-review?mode=branch&base=main', expect.objectContaining({ method: 'POST' }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/?repo=repo&review=${invitedId}#reviewer=${'t'.repeat(43)}&invitation=${encodeURIComponent(invitation)}`);
+    session.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('moves an invitation for this review to tab storage with the token, strips the fragment and ignores one for another review', () => {
+  history.replaceState(null, '', `/?repo=repo&review=${invitedId}#reviewer=secret&invitation=${invitation}`);
+  const first = createBrowserSession();
+  expect(location.hash).toBe('');
+  expect(location.search).toBe(`?repo=repo&review=${invitedId}`);
+  expect(sessionStorage.getItem(`reviewer.invitation.${invitedId}`)).toBe(invitation);
+  expect(first.getState().invitation).toBe(invitation);
+  const restored = createBrowserSession();
+  expect(restored.getState().invitation).toBe(invitation);
+  first.dispose(); restored.dispose();
+
+  sessionStorage.clear();
+  const other = `00000000-0000-4000-8000-000000000002.${'c'.repeat(43)}`;
+  history.replaceState(null, '', `/?repo=repo&review=${invitedId}#reviewer=secret&invitation=${other}`);
+  const foreign = createBrowserSession();
+  expect(location.hash).toBe('');
+  expect(foreign.getState().invitation).toBeNull();
+  expect(Object.keys(sessionStorage)).toEqual(['reviewer.agent.' + invitedId]);
+  foreign.dispose();
+
+  history.replaceState(null, '', `/?repo=repo&review=${invitedId}#invitation=${invitation}`);
+  const noToken = createBrowserSession();
+  expect(location.hash).toBe('');
+  expect(noToken.getState().invitation).toBe(invitation);
+  noToken.dispose();
+});
+
+it('leaves a cancelled invitation for the classic review of its repository', async () => {
+  const navigate = vi.fn();
+  history.replaceState(null, '', `/?repo=repo&review=${invitedId}#reviewer=secret`);
+  const session = createBrowserSession({ navigate });
+  const close = vi.fn(async () => Response.json({ closed: true, closure: { by: 'reviewer', verdict: 'dismissed', note: 'Cancelled before an agent joined.', at: null } }));
+  const review = { id: invitedId, repoId: 'repo', closed: true, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => url.endsWith('/close') ? close() : Response.json({
+    ...review, closure: { by: 'reviewer', verdict: 'dismissed', note: null, at: null }, ...(init.method === 'POST' ? {} : {}),
+  })));
+  try {
+    expect(await session.cancelInvitation()).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/?repo=repo');
+  } finally {
+    vi.unstubAllGlobals();
+    session.dispose();
+  }
+});
+
+function awaiting(options: { invitation?: string | null } = {}) {
+  const { agent } = { agent: { id: invitedId, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, awaitingAgent: true, revisions: [], replies: [], rounds: [] } };
+  const client: SessionClient = {
+    repos: vi.fn().mockResolvedValue([{ id: 'repo', path: '/repo', name: 'Repository' }]),
+    branches: vi.fn().mockResolvedValue({ local: [], remote: [], defaultBase: null }),
+    diff: vi.fn().mockResolvedValue({ branch: 'main', files: [file], comments: [{ id: 'one', scope: 'overall', text: 'Carried', status: 'open', outdated: false, createdAt: '2026-01-01' }], viewed: {} }),
+    subscribe: vi.fn().mockReturnValue(vi.fn()), addRepo: vi.fn(), addComment: vi.fn(), editComment: vi.fn(),
+    deleteComment: vi.fn(), changeCommentStatus: vi.fn(), setViewed: vi.fn(),
+  };
+  api.inspect.mockResolvedValue(agent);
+  api.close.mockResolvedValue({ closed: true, closure: { by: 'reviewer', verdict: 'dismissed', note: 'Cancelled before an agent joined.', at: null } });
+  const leaveAgentReview = vi.fn();
+  render(<App session={createSession(client, { agent: api, preferred: 'repo', reviewId: invitedId, leaveAgentReview, ...options })} />);
+  return { agent, leaveAgentReview };
+}
+
+it('shows the invitation while no agent has joined, copies it, and cancels it as a dismissed review', async () => {
+  const clipboard = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboard } });
+  const { agent, leaveAgentReview } = awaiting({ invitation });
+  const panel = await screen.findByRole('region', { name: 'Invite an agent' });
+  expect(within(panel).getByText('Waiting for an agent to join')).toBeTruthy();
+  expect(panel.querySelector('pre')?.textContent).toBe(invitationMessage(invitation));
+  expect(screen.getByRole('status', { name: 'Waiting for an agent to join' })).toBeTruthy();
+  expect((await screen.findByRole('button', { name: 'Send to agent (1)' }) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(within(panel).getByRole('button', { name: 'Copy message' }));
+  await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(invitationMessage(invitation)));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Copy command' }));
+  await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(invitationCommand(invitation)));
+  clipboard.mockRejectedValueOnce(new Error('denied'));
+  fireEvent.click(within(panel).getAllByRole('button', { name: 'Copied' })[0]);
+  await waitFor(() => expect(clipboard).toHaveBeenCalledTimes(3));
+  api.inspect.mockResolvedValue({ ...agent, awaitingAgent: false, closed: true, closure: { by: 'reviewer', verdict: 'dismissed', note: 'Cancelled before an agent joined.', at: null } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Cancel invitation' }));
+  await waitFor(() => expect(leaveAgentReview).toHaveBeenCalledExactlyOnceWith('repo'));
+  expect(api.close).toHaveBeenCalledExactlyOnceWith({ verdict: 'dismissed', note: 'Cancelled before an agent joined.' });
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Invite an agent' })).toBeNull());
+});
+
+it('explains a lost invitation, and drops the panel once an agent joins', async () => {
+  const { agent } = awaiting();
+  await screen.findByText('The invitation is shown in the tab that started this review. If it is lost, cancel and invite again from the classic review.');
+  api.inspect.mockResolvedValue({ ...agent, awaitingAgent: false, agentConnected: true });
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Invite an agent' })).toBeNull(), { timeout: 4000 });
+  expect(screen.getByRole('status', { name: 'Agent connected' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Invite agent' })).toBeNull();
 });

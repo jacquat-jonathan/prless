@@ -19,4 +19,6 @@ export type SessionClient = {
   changeCommentStatus(id: string, query: Query, ids: string[], action: CommentStatusAction): Promise<{ ok: true }>;
   setViewed(id: string, query: Query, path: string, hash: string | null): Promise<{ ok: true }>;
   subscribe(id: string, onChange: () => void): () => void;
+  /** Starts an agent review of what the page shows, for an agent to join with the invitation. */
+  inviteAgent?(id: string, query: Query): Promise<AgentInvitation>;
 };

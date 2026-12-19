@@ -10,6 +10,8 @@ import { RoundBody } from './components/RoundBody';
 import { DiffView } from './components/DiffView';
 import { PromptDialog } from './components/PromptDialog';
 import { SendBatchDialog } from './components/SendBatchDialog';
+import { InviteAgentDialog } from './components/InviteAgentDialog';
+import { InvitationPanel } from './components/InvitationPanel';
 import { CloseReviewDialog } from './components/CloseReviewDialog';
 import { ClosureNote } from './components/ClosureNote';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -25,7 +27,7 @@ import { ReviewContext, type ReviewCtx } from './review-context';
 import { missingReviewerToken, type Session } from '../../../application/session';
 import { reviewViewModel } from './view-model';
 import { jumpToFileIndex } from './navigation';
-import type { AgentReview, Closure } from '../../../domain/agent-review';
+import { describeTarget, type AgentReview, type Closure } from '../../../domain/agent-review';
 
 /** The status dot's label for a closed agent review. */
 function closedLabel(closure: Closure | null): string {
@@ -148,7 +150,7 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
   const baseTrigger = useRef<HTMLButtonElement>(null);
   const { layout } = settings;
   const setLayout = (l: Layout) => updateSettings({ layout: l });
-  const [dialog, setDialog] = useState<'prompt' | 'send-batch' | 'close-review' | 'settings' | 'shortcuts' | 'palette' | null>(null);
+  const [dialog, setDialog] = useState<'prompt' | 'send-batch' | 'close-review' | 'invite' | 'settings' | 'shortcuts' | 'palette' | null>(null);
   const [showResolved, setShowResolved] = useState(true);
   useEffect(() => {
     const off = session.subscribeSelector(
@@ -272,8 +274,11 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
   }, [repoName, unseen]);
   useShortcuts(commands);
   if (bindingMissing) return <div class="banner">{missingReviewerToken(reviewId ?? '')}</div>;
-  const agentStatusLabel = agent?.closed ? closedLabel(agent.closure) : agent?.agentConnected ? 'Agent connected' : 'No agent connected';
-  const agentStatusKind = agent?.closed ? 'closed' : agent?.agentConnected ? 'connected' : 'disconnected';
+  // A review the page started waits for the agent that claims its invitation.
+  const awaitingAgent = !!agent?.awaitingAgent && !agent.closed;
+  const agentStatusLabel = agent?.closed ? closedLabel(agent.closure)
+    : awaitingAgent ? 'Waiting for an agent to join' : agent?.agentConnected ? 'Agent connected' : 'No agent connected';
+  const agentStatusKind = agent?.closed ? 'closed' : agent?.agentConnected && !awaitingAgent ? 'connected' : 'disconnected';
   return (
     <div class="app">
       <header class="topbar">
@@ -327,9 +332,14 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
               )}
             </>
           ) : (
-            <button class="primary with-count" aria-label={`Copy as prompt (${open.length})`} onClick={() => setDialog('prompt')}>
-              <Icon name="copy" /> Copy as prompt <span class="count">{open.length}</span>
-            </button>
+            <>
+              <button class="quiet with-label" title="Start an agent review with these comments" disabled={!data || !session.canInvite} onClick={() => setDialog('invite')}>
+                Invite agent
+              </button>
+              <button class="primary with-count" aria-label={`Copy as prompt (${open.length})`} onClick={() => setDialog('prompt')}>
+                <Icon name="copy" /> Copy as prompt <span class="count">{open.length}</span>
+              </button>
+            </>
           )}
         </div>
         <div class="topbar-row subbar">
@@ -360,6 +370,14 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
         <StackBar layers={branches.stack} defaultBase={branches.defaultBase} query={query} onQuery={setQuery} disabled={targetLocked} lockedReason={lockedReason} />
       )}
       {agentError && <div class="banner" role="alert">{agentError}</div>}
+      {awaitingAgent && (
+        <InvitationPanel
+          invitation={session.getState().invitation}
+          busy={agentBusy}
+          onCopy={(text) => navigator.clipboard.writeText(text).then(() => true, () => false)}
+          onCancel={() => void session.cancelInvitation()}
+        />
+      )}
       {agent?.closed && agent.closure && <ClosureNote closure={agent.closure} />}
       {answer && (
         <AnswerBanner
@@ -399,6 +417,14 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
       {dialog === 'send-batch' && (
         // A send that settles late closes its own dialog only, never one opened since.
         <SendBatchDialog comments={open} busy={agentBusy} onSend={(ids) => session.sendToAgent(ids)} onClose={() => setDialog((d) => (d === 'send-batch' ? null : d))} />
+      )}
+      {dialog === 'invite' && data && (
+        <InviteAgentDialog
+          target={describeTarget(query, data.branch)}
+          count={data.comments.filter((comment) => comment.status !== 'resolved').length}
+          onInvite={session.inviteAgent}
+          onClose={() => setDialog((d) => (d === 'invite' ? null : d))}
+        />
       )}
       {dialog === 'close-review' && (
         <CloseReviewDialog
