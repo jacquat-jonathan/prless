@@ -20,7 +20,7 @@ afterEach(() => {
 
 it('decodes each review endpoint and uses the same authenticated context for all requests', async () => {
   const state = {
-    id: review, repoId: 'repo', closed: false, activeBatchId: batch,
+    id: review, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: batch,
     revisions: [{ id: revision, branch: 'main', capturedAt: '2026-01-01' }],
     replies: [{ id, commentId: id, batchId: batch, revisionId: revision, text: 'Fixed', author: 'agent' }],
   };
@@ -60,7 +60,7 @@ it('decodes each review endpoint and uses the same authenticated context for all
 });
 
 it('rejects wrong-review, malformed and structured error responses', async () => {
-  const wrongReview = { id: randomUUID(), repoId: 'repo', closed: false, activeBatchId: null, revisions: [], replies: [] };
+  const wrongReview = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [] };
   vi.stubGlobal('fetch', vi.fn()
     .mockResolvedValueOnce(Response.json(wrongReview))
     .mockResolvedValueOnce(Response.json({ closed: false }))

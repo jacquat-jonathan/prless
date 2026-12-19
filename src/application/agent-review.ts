@@ -113,7 +113,7 @@ export function createAgentReviews(dependencies: Dependencies) {
         closure: null, target, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
       };
       await storage.save(review);
-      return { reviewId: review.id, agentToken, reviewerToken, target };
+      return { reviewId: review.id, agentToken, reviewerToken, target, branch: initial.branch };
     },
     async inspect(id: string, token: string) {
       const review = await load(id, 'reviewer', token);

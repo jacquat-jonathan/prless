@@ -139,7 +139,9 @@ describe('the compare target of a review', () => {
   it('captures, stores and reports the target given at join', async () => {
     const setup = harness();
     const joined = await setup.service.join('repo', '/repo', { mode: 'branch', base: ' main ' });
-    expect(joined).toEqual({ reviewId: expect.any(String), agentToken: 'token-1', reviewerToken: 'token-2', target: branch });
+    expect(joined).toEqual({
+      reviewId: expect.any(String), agentToken: 'token-1', reviewerToken: 'token-2', target: branch, branch: 'feature',
+    });
     expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo', branch);
     const stored = setup.data.get(joined.reviewId)!;
     expect(stored.target).toEqual(branch);

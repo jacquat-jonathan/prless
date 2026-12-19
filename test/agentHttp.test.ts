@@ -155,7 +155,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
     for (const joined of [fromSub, fromLink]) {
       expect(joined).toEqual({
         reviewId: expect.any(String), url: expect.any(String), agentToken: expect.any(String),
-        repoId: expect.any(String), repoPath: root,
+        repoId: expect.any(String), repoPath: root, target: { mode: 'uncommitted' }, branch: 'main',
       });
       expect(new URL(joined.url).searchParams.get('repo')).toBe(joined.repoId);
     }
@@ -204,5 +204,73 @@ it('joins at the canonical checkout root and lets the agent read status and mint
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
     await rm(plain, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it('joins a branch review and lets only the reviewer change its range between batches', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-target-'));
+  const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
+  await repo.git('checkout', '-q', '-b', 'feature');
+  await repo.write('b.txt', 'committed on feature\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-q', '-m', 'feature');
+  await repo.write('a.txt', 'dirty\n');
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  try {
+    const prefix = `http://127.0.0.1:${port}`;
+    async function request(path: string, status: number, token: string | null, body?: unknown) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token !== null) headers.authorization = `Bearer ${token}`;
+      const response = await fetch(prefix + path, {
+        method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const value = await response.json();
+      expect(response.status, JSON.stringify(value)).toBe(status);
+      return value;
+    }
+    for (const [target, code, error] of [
+      [{ mode: 'branch' }, 'agent_review_invalid', 'A base branch is required in branch mode'],
+      [{ mode: 'branch', base: '-main' }, 'agent_review_invalid', 'base must not start with "-"'],
+      [{ mode: 'staged' }, 'agent_review_invalid', 'mode must be uncommitted or branch'],
+      ['branch', 'agent_review_invalid', 'target must be { mode, base?, head? }'],
+      [{ mode: 'branch', base: 7 }, 'agent_review_invalid', 'target must be { mode, base?, head? }'],
+      [{ mode: 'branch', base: 'nope' }, 'git_error', expect.stringContaining('Base branch "nope" does not exist')],
+    ] as const) {
+      expect(await request('/api/agent/reviews', 400, null, { path: repo.dir, target })).toEqual({ code, error });
+    }
+    const joined = await request('/api/agent/reviews', 201, null, { path: repo.dir, target: { mode: 'branch', base: 'main' } });
+    expect(joined).toMatchObject({ target: { mode: 'branch', base: 'main' }, branch: 'feature' });
+    const { reviewId, agentToken } = joined;
+    const url = new URL(joined.url);
+    const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+    const diff = `/api/repos/${url.searchParams.get('repo')}/diff?review=${reviewId}`;
+    const protocol = `/api/agent/reviews/${reviewId}`;
+    const paths = async () => (await request(diff, 200, reviewer)).files.map((file: { path: string }) => file.path);
+    expect(await paths()).toEqual(['a.txt', 'b.txt']);
+    expect(await request(`${protocol}/status`, 200, agentToken)).toMatchObject({ target: { mode: 'branch', base: 'main' } });
+
+    await request(`${protocol}/target`, 403, agentToken, { mode: 'uncommitted' });
+    await request(`${protocol}/target`, 400, reviewer, { mode: 7 });
+    await request(`${protocol}/target`, 400, reviewer, ['uncommitted']);
+    await request(`${protocol}/target`, 400, reviewer, { mode: 'branch', base: '' });
+    expect(await request(`${protocol}/target`, 200, reviewer, { mode: 'uncommitted' })).toEqual({ target: { mode: 'uncommitted' } });
+    expect(await paths()).toEqual(['a.txt']);
+    expect(await request(protocol, 200, reviewer)).toMatchObject({ target: { mode: 'uncommitted' } });
+    expect(await request(`${protocol}/target`, 200, reviewer, { mode: 'branch', base: 'main', head: 'feature' }))
+      .toEqual({ target: { mode: 'branch', base: 'main', head: 'feature' } });
+    expect(await paths()).toEqual(['b.txt']);
+
+    const comment = await request(`/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`, 200, reviewer, {
+      scope: 'overall', text: 'Rename b',
+    });
+    await request(`${protocol}/send`, 200, reviewer, { ids: [comment.id] });
+    expect(await request(`${protocol}/target`, 409, reviewer, { mode: 'uncommitted' })).toEqual({
+      code: 'agent_review_conflict', error: 'The compared range can change once the agent answers the current batch',
+    });
+    expect(await paths()).toEqual(['b.txt']);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
 }, 20_000);

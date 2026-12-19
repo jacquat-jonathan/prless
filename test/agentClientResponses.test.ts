@@ -16,6 +16,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
   const id = randomUUID();
   const batch = randomUUID();
   const token = 'a'.repeat(43);
+  const joinTarget = { target: { mode: 'uncommitted' }, branch: 'main' };
   let result: unknown;
   let error = false;
   let calls = 0;
@@ -38,10 +39,10 @@ it('refuses wrong-review response identities before writing bindings or feedback
   try {
     await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
     const client = createAgentClient(directory, deps);
-    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}`, repoId: 'repo', repoPath: '/repo' };
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${randomUUID()}`, repoId: 'repo', repoPath: '/repo', ...joinTarget };
     await expect(client.join('/repo')).rejects.toThrow('invalid review URL');
     expect(await readdir(directory)).toEqual(['server.json']);
-    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo' };
+    result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', ...joinTarget };
     await expect(client.join('/repo')).resolves.toEqual({
       reviewId: id, url: `${origin}/?review=${id}`, reused: false, activeBatchId: null, browser: { status: 'opened' },
     });
@@ -50,7 +51,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
     const status = {
       reviewId: randomUUID(), repoId: 'repo', repoPath: '/repo', branch: 'main', createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z', closed: false, activeBatchId: null, batchDelivered: false,
-      rounds: 0, openComments: 0, reviewerConnected: false,
+      rounds: 0, openComments: 0, reviewerConnected: false, target: { mode: 'uncommitted' },
     };
     result = status;
     await expect(client.list({ all: true })).rejects.toThrow('different review');
@@ -66,8 +67,8 @@ it('refuses wrong-review response identities before writing bindings or feedback
     const link = `${origin}/?review=${id}`;
     result = { reviewId: id, url: link };
     await expect(client.reopen(id, { open: false })).resolves.toEqual({ reviewId: id, url: link, browser: { status: 'skipped', reason: 'disabled' } });
-    for (const missing of ['repoId', 'repoPath']) {
-      result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', [missing]: '' };
+    for (const missing of ['repoId', 'repoPath', 'branch']) {
+      result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', ...joinTarget, [missing]: '' };
       await expect(client.join('/repo')).rejects.toThrow('invalid agent response');
     }
 
