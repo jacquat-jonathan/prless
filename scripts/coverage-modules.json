@@ -14,6 +14,7 @@
   "diff": [
     "src/adapters/out/git/git.ts",
     "src/adapters/out/git/parse.ts",
+    "src/adapters/out/git/snapshot.ts",
     "src/adapters/in/preact/highlight.ts",
     "src/adapters/in/preact/pairLines.ts",
     "src/adapters/in/preact/components/DiffView.tsx",

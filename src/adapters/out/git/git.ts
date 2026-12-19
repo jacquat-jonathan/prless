@@ -14,12 +14,16 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 type RunResult = { code: number; stdout: string; stderr: string };
 
-function run(repo: string, args: string[], okCodes: number[] = [0]): Promise<RunResult> {
+/** Extra environment for one command, and text for its standard input. */
+export type RunOptions = { env?: Record<string, string>; input?: string };
+
+/** Runs git in `repo` with arguments passed straight to the process, never through a shell. */
+export function run(repo: string, args: string[], okCodes: number[] = [0], options: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       'git',
       ['-c', 'core.quotepath=false', ...args],
-      { cwd: repo, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 512 * 1024 * 1024, encoding: 'utf8' },
+      { cwd: repo, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...options.env }, maxBuffer: 512 * 1024 * 1024, encoding: 'utf8' },
       (err, stdout, stderr) => {
         const code = err ? ((err as NodeJS.ErrnoException & { code?: number | string }).code as number | string) : 0;
         if (!err) return resolve({ code: 0, stdout, stderr });
@@ -27,6 +31,7 @@ function run(repo: string, args: string[], okCodes: number[] = [0]): Promise<Run
         reject(Object.assign(new Error(stderr || err.message), { gitCode: code }));
       },
     );
+    if (options.input !== undefined) child.stdin?.end(options.input);
   });
 }
 
