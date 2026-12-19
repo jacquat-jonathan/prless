@@ -71,7 +71,8 @@
     "src/adapters/out/filesystem/agent-store.ts",
     "src/contracts/http/agent-contract.ts",
     "src/contracts/http/agent-value.ts",
-    "src/adapters/out/http/agent-client.ts"
+    "src/adapters/out/http/agent-client.ts",
+    "src/adapters/out/os/browser-opener.ts"
   ],
   "settings": [
     "src/adapters/in/preact/settings.ts",

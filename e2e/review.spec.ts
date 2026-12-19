@@ -23,7 +23,7 @@ const test = base.extend<{ environment: Environment }>({
       git('commit', '-qm', 'Initial');
       await writeFile(join(repo, 'example.txt'), 'first line\nchanged line\nlast line\n');
       server = spawn(join(root, 'bin/prless'), [repo, '--no-open'], {
-        cwd: root, env: { ...process.env, PRLESS_DATA_DIR: data }, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: root, env: { ...process.env, PRLESS_DATA_DIR: data, PRLESS_NO_OPEN: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
       });
       const url = await new Promise<string>((resolveUrl, reject) => {
         let output = '';

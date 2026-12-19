@@ -19,7 +19,7 @@ test('reviewer and CLI exchange two rounds and close the review', async ({ page,
     git('init', '-q'); git('config', 'user.name', 'Reviewer Test'); git('config', 'user.email', 'test@example.test');
     await writeFile(join(repo, 'example.txt'), 'original\n'); git('add', '.'); git('commit', '-qm', 'Initial');
     await writeFile(join(repo, 'example.txt'), 'first patch\n');
-    const env = { ...process.env, PRLESS_DATA_DIR: data };
+    const env = { ...process.env, PRLESS_DATA_DIR: data, PRLESS_NO_OPEN: '1' };
     const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo, env, timeout: 15_000 });
     const joined = await run('join', '.');
     const reviewId = (JSON.parse(joined.stdout) as { reviewId: string }).reviewId;
@@ -30,7 +30,7 @@ test('reviewer and CLI exchange two rounds and close the review', async ({ page,
     await expect(page.getByText('first patch', { exact: true })).toBeVisible();
     await expect(page.getByRole('status')).toBeVisible();
     expect(new URL(page.url()).hash).toBe('');
-    const otherJoined = await run('join', '.');
+    const otherJoined = await run('join', '.', '--new');
     const otherUrl = otherJoined.stderr.match(/https?:\/\/\S+/)?.[0];
     expect(otherUrl).toBeTruthy();
     const other = await context.newPage();
@@ -84,6 +84,54 @@ test('reviewer and CLI exchange two rounds and close the review', async ({ page,
     await answered.locator('.resolved-preview').click();
     await expect(page.getByText('Clarified in the patch')).toBeVisible();
     await expect(page.getByRole('status', { name: /Agent review.*closed/ })).toBeVisible();
+  } finally {
+    if (daemon) {
+      try { process.kill(daemon, 'SIGTERM'); } catch { /* already stopped */ }
+      await expect.poll(async () => { try { await readFile(join(data, 'server.json')); return true; } catch { return false; } }).toBe(false);
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reviewer reopens a lost review', async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const dir = await mkdtemp(join(tmpdir(), 'reviewer-agent-reopen-'));
+  const repo = join(dir, 'repo'); const data = join(dir, 'data');
+  let daemon: number | undefined;
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+    git('init', '-q'); git('config', 'user.name', 'Reviewer Test'); git('config', 'user.email', 'test@example.test');
+    await writeFile(join(repo, 'example.txt'), 'original\n'); git('add', '.'); git('commit', '-qm', 'Initial');
+    await writeFile(join(repo, 'example.txt'), 'patched\n');
+    const env = { ...process.env, PRLESS_DATA_DIR: data, PRLESS_NO_OPEN: '1' };
+    const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo, env, timeout: 15_000 });
+    const joined = await run('join', '.');
+    const { reviewId } = JSON.parse(joined.stdout) as { reviewId: string };
+    daemon = (JSON.parse(await readFile(join(data, 'server.json'), 'utf8')) as { pid: number }).pid;
+    await page.goto(joined.stderr.match(/https?:\/\/\S+/)![0]);
+    await page.getByRole('button', { name: 'General comment' }).click();
+    await page.locator('textarea').fill('Kept across tabs');
+    await page.getByRole('button', { name: 'Add comment' }).click();
+    await expect(page.getByText('Kept across tabs', { exact: true })).toBeVisible();
+    await page.close();
+
+    // The closed tab still counts as connected for 90 s, so a second join reuses the review without minting
+    // a link; open mints one at once, as the agent does when the user says the tab is lost.
+    const again = await run('join', '.');
+    expect(JSON.parse(again.stdout)).toMatchObject({ reviewId, reused: true, browser: { status: 'skipped', reason: 'reviewer-connected' } });
+    expect(again.stderr).toContain(`prless --agent open ${reviewId}`);
+    const reopened = await run('open', reviewId);
+    expect(JSON.parse(reopened.stdout)).toEqual({ kind: 'link', reviewId, browser: { status: 'skipped', reason: 'disabled' } });
+    const fresh = await context.newPage();
+    await fresh.goto(reopened.stderr.match(/https?:\/\/\S+/)![0]);
+    await expect(fresh.getByText('Kept across tabs', { exact: true })).toBeVisible();
+    await fresh.getByRole('button', { name: 'Send to agent (1)' }).click();
+    await fresh.getByRole('button', { name: 'Send batch (1)' }).click();
+    const batch = JSON.parse((await run('wait', reviewId)).stdout) as { kind: string; feedbackPath: string };
+    expect(batch.kind).toBe('batch');
+    const feedback = JSON.parse(await readFile(batch.feedbackPath, 'utf8')) as { comments: { text: string }[] };
+    expect(feedback.comments.map((c) => c.text)).toEqual(['Kept across tabs']);
   } finally {
     if (daemon) {
       try { process.kill(daemon, 'SIGTERM'); } catch { /* already stopped */ }

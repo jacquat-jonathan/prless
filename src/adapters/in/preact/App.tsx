@@ -15,7 +15,7 @@ import { FileList } from './components/FileList';
 import { Icon } from './components/Icon';
 import { promptOptions, recordRecentBase, useSettings, type Layout, type Settings } from './settings';
 import { ReviewContext, type ReviewCtx } from './review-context';
-import type { Session } from '../../../application/session';
+import { missingReviewerToken, type Session } from '../../../application/session';
 import { reviewViewModel } from './view-model';
 import type { AgentReview } from '../../../domain/agent-review';
 
@@ -140,7 +140,7 @@ export function App({ session }: { session: Session }) {
     };
   }, [session]);
   const vm = reviewViewModel(session, showResolved);
-  const { repoId, query, repos, branches, data, error, open, agent, agentMode, agentError, agentBusy, bindingMissing } = vm;
+  const { repoId, query, repos, branches, data, error, open, agent, agentMode, agentError, agentBusy, bindingMissing, reviewId } = vm;
   useEffect(() => {
     if (!repoId) return;
     try {
@@ -193,7 +193,7 @@ export function App({ session }: { session: Session }) {
     document.title = currentRepo ? `${currentRepo.name} — prless` : 'prless';
   }, [currentRepo]);
   useShortcuts(commands);
-  if (bindingMissing) return <div class="banner">This review link is missing its reviewer token. Open the original link to resume.</div>;
+  if (bindingMissing) return <div class="banner">{missingReviewerToken(reviewId ?? '')}</div>;
   const agentStatusLabel = agent?.closed ? 'Agent review · closed' : agent?.agentConnected ? 'Agent connected' : 'No agent connected';
   const agentStatusKind = agent?.closed ? 'closed' : agent?.agentConnected ? 'connected' : 'disconnected';
   return (

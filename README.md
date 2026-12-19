@@ -55,14 +55,17 @@ claude mcp add --scope user prless -- npx -y prless mcp
 }
 ```
 
-Exposed MCP tools: `start_review`, `wait_for_feedback`, and `submit_replies`.
+Exposed MCP tools: `start_review`, `list_reviews`, `open_review`, `wait_for_feedback`, and `submit_replies`.
 
 ### CLI Protocol
 
 ```sh
-prless --agent join .           # prints the reviewer URL on stderr and reviewId JSON on stdout
+prless --agent join .           # joins this checkout's open review or starts one, opens it in the browser
+                                # (URL on stderr, reviewId JSON on stdout; --new, --no-open)
 prless --agent wait REVIEW_ID   # waits for a batch of comments or review closure
 prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json
+prless --agent list             # open reviews of this checkout (--all: every review)
+prless --agent open REVIEW_ID   # a fresh reviewer link, for a lost tab
 ```
 
 Run `prless --agent --help` for full subcommand options.

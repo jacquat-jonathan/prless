@@ -284,33 +284,30 @@ it('does not deliver a waiting batch to a client with an already aborted signal'
   expect(setup.data.get(reviewId)?.batches[0].delivered).toBe(false);
 });
 
-it('rejects concurrent waits and releases an aborted wait before its deadline', async () => {
+it('supersedes an earlier wait without delivering to it and releases an aborted wait before its deadline', async () => {
   vi.useFakeTimers();
   try {
     const setup = harness();
     const service = setup.create();
     const { reviewId, agentToken } = await service.join('repo', '/repo');
+    const earlier = vi.fn();
+    void service.wait(reviewId, agentToken, new AbortController().signal).then(earlier, earlier);
+    await vi.advanceTimersByTimeAsync(0);
     const lifetime = new AbortController();
     const settled = vi.fn();
     void service.wait(reviewId, agentToken, lifetime.signal).then(settled, settled);
     await vi.advanceTimersByTimeAsync(0);
-    const concurrent = vi.fn();
-    void service.wait(reviewId, agentToken, new AbortController().signal).then(concurrent, concurrent);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(concurrent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      kind: 'conflict', message: 'Another agent is already waiting for this review',
-    }));
+    expect(earlier).toHaveBeenCalledExactlyOnceWith({ kind: 'superseded', reviewId });
     expect(settled).not.toHaveBeenCalled();
     lifetime.abort();
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: 'pending' });
     expect(vi.getTimerCount()).toBe(0);
-    expect(setup.load).toHaveBeenCalledTimes(3);
+    expect(setup.load).toHaveBeenCalledTimes(4);
   } finally {
     vi.useRealTimers();
   }
 });
-
 
 it('uses the live checkout for snapshots and freezes the anchored comment in the published batch', async () => {
   const setup = harness();

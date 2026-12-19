@@ -13,7 +13,13 @@ const execute = promisify(execFile);
 it.each([
   [[], 'Usage: prless [options] [path]', 'prless --agent --help'],
   [['--agent'], 'Usage: prless --agent [options] [command]', 'submit'],
+  [['--agent'], 'Usage: prless --agent [options] [command]', 'PRLESS_NO_OPEN=1'],
   [['--agent', 'join'], 'Usage: prless --agent join [options] [path]', '--wait'],
+  [['--agent', 'join'], 'Usage: prless --agent join [options] [path]', '--new'],
+  [['--agent', 'join'], 'Usage: prless --agent join [options] [path]', '--no-open'],
+  [['--agent', 'list'], 'Usage: prless --agent list [options] [path]', '--all'],
+  [['--agent', 'open'], 'Usage: prless --agent open [options] <review-id>', '--no-open'],
+  [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'superseded'],
   [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'Ctrl-C'],
   [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '{ commentId, text }'],
 ] as const)('prints help for %j without starting a server or reading Git', async (args, usage, text) => {
@@ -49,7 +55,7 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-cli-'));
   const repo = await makeTmpRepo({ 'example.txt': 'before\n' });
   await writeFile(join(repo.dir, 'example.txt'), 'first patch\n');
-  const env = { ...process.env, PRLESS_DATA_DIR: dataDir };
+  const env = { ...process.env, PRLESS_DATA_DIR: dataDir, PRLESS_NO_OPEN: '1' };
   const children: ReturnType<typeof spawn>[] = [];
   const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo.dir, env, timeout: 12_000 });
   function start(...args: string[]) {
@@ -62,11 +68,14 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
   }
   let daemon: number | undefined;
   try {
-    const [result, another] = await Promise.all([run('join', '.'), run('join', '.')]);
+    const result = await run('join', '.');
+    const another = await run('join', '.', '--new');
     const joined = JSON.parse(result.stdout);
     const otherReview = JSON.parse(another.stdout);
     expect(otherReview.reviewId).not.toBe(joined.reviewId);
-    expect(joined).toEqual({ kind: 'joined', reviewId: expect.any(String) });
+    expect(joined).toEqual({
+      kind: 'joined', reviewId: expect.any(String), reused: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
+    });
     const { reviewId } = joined as { reviewId: string };
     const url = new URL(result.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
     expect(url.searchParams.get('review')).toBe(reviewId);
@@ -146,6 +155,56 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect((await fetch(url.origin)).ok).toBe(true);
   } finally {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    if (daemon) {
+      process.kill(daemon, 'SIGTERM');
+      await vi.waitFor(async () => expect(await readdir(dataDir)).not.toContain('server.json'), { timeout: 3_000 });
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+it('joins, reuses, lists and reopens a review with one JSON result on stdout and the URL on stderr', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-reuse-cli-'));
+  const repo = await makeTmpRepo({ 'example.txt': 'before\n' });
+  await writeFile(join(repo.dir, 'example.txt'), 'after\n');
+  const env = { ...process.env, PRLESS_DATA_DIR: dataDir, PRLESS_NO_OPEN: '1' };
+  const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo.dir, env, timeout: 12_000 });
+  let daemon: number | undefined;
+  try {
+    const first = await run('join', '--no-open');
+    daemon = (JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { pid: number }).pid;
+    const { reviewId } = JSON.parse(first.stdout) as { reviewId: string };
+    expect(first.stdout).not.toContain('http');
+    expect(first.stderr).toMatch(new RegExp(`^Review ${reviewId} \\(new\\): http://127\\.0\\.0\\.1:\\d+/\\S+#reviewer=\\S+\\nBrowser not opened \\(disabled\\)\\. Open the URL above\\.\\n$`));
+
+    const again = await run('join');
+    expect(JSON.parse(again.stdout)).toEqual({
+      kind: 'joined', reviewId, reused: true, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
+    });
+    const url = again.stderr.match(/https?:\/\/\S+/)?.[0] ?? '';
+    expect(again.stderr).toContain(`Review ${reviewId} (reused): `);
+
+    // A connected reviewer tab keeps its link: no new URL is minted.
+    const token = new URLSearchParams(new URL(url).hash.slice(1)).get('reviewer');
+    expect((await fetch(new URL(`/api/agent/reviews/${reviewId}`, url), { headers: { authorization: `Bearer ${token}` } })).ok).toBe(true);
+    const connected = await run('join');
+    expect(JSON.parse(connected.stdout)).toMatchObject({ reviewId, reused: true, browser: { status: 'skipped', reason: 'reviewer-connected' } });
+    expect(connected.stderr).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}\n`);
+
+    const fresh = JSON.parse((await run('join', '.', '--new', '--no-open')).stdout) as { reviewId: string; reused: boolean };
+    expect(fresh.reused).toBe(false);
+    expect(fresh.reviewId).not.toBe(reviewId);
+
+    const listed = JSON.parse((await run('list')).stdout) as { kind: string; reviews: { reviewId: string; closed: boolean }[] };
+    expect(listed.kind).toBe('reviews');
+    expect(listed.reviews.map(review => review.reviewId)).toEqual([fresh.reviewId, reviewId]);
+    expect(JSON.parse((await run('list', '--all')).stdout).reviews).toHaveLength(2);
+
+    const reopened = await run('open', reviewId);
+    expect(JSON.parse(reopened.stdout)).toEqual({ kind: 'link', reviewId, browser: { status: 'skipped', reason: 'disabled' } });
+    expect(reopened.stderr).toMatch(new RegExp(`^Review ${reviewId}: http://\\S+#reviewer=\\S+\\nBrowser not opened \\(disabled\\)\\. Open the URL above\\.\\n$`));
+    await expect(run('open', 'not-a-review')).rejects.toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('Invalid review ID') });
+  } finally {
     if (daemon) {
       process.kill(daemon, 'SIGTERM');
       await vi.waitFor(async () => expect(await readdir(dataDir)).not.toContain('server.json'), { timeout: 3_000 });

@@ -37,12 +37,14 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon',
 };
 
-export function createHttpServer({ webDir, reviews, registry, subscriptions, agentReviews, pickFolder = null }: {
+export function createHttpServer({ webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, pickFolder = null }: {
   webDir: string;
   reviews: ReturnType<typeof createReviewUseCases>;
   registry: RepositoryRegistry;
   subscriptions: ReturnType<typeof createSubscriptions>;
   agentReviews: ReturnType<typeof createAgentReviews>;
+  /** The canonical top level of the checkout holding a path; an agent review belongs to one checkout. */
+  checkoutRoot: (path: string) => Promise<string>;
   /** The native folder dialog for adding a repository; null where the platform has none. */
   pickFolder?: PickFolder | null;
 }) {
@@ -87,6 +89,7 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
   const agentRoutes = createAgentRoutes({
     reviews: agentReviews,
     registerRepo: (path: string) => registry.register(path),
+    checkoutRoot,
     readBody,
     send,
   });

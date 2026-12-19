@@ -1,4 +1,6 @@
-import type { AgentJoin, AgentReply, AgentReview, AgentRevision, AgentSubmission, AgentWait } from './agent-contract';
+import type {
+  AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentStatus, AgentSubmission, AgentWait,
+} from './agent-contract';
 import { isComment, isNonemptyString, isRecord } from '../review-value';
 
 export function isAgentId(value: unknown): value is string {
@@ -9,9 +11,16 @@ export function isAgentToken(value: unknown): value is string {
   return typeof value === 'string' && /^[\w-]{43}$/.test(value);
 }
 
+function isTime(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function isRevision(value: unknown): value is AgentRevision {
-  return isRecord(value) && isAgentId(value.id) && isNonemptyString(value.branch)
-    && typeof value.capturedAt === 'string' && Number.isFinite(Date.parse(value.capturedAt));
+  return isRecord(value) && isAgentId(value.id) && isNonemptyString(value.branch) && isTime(value.capturedAt);
 }
 
 function isReply(value: unknown): value is AgentReply {
@@ -36,7 +45,20 @@ export function isAgentClosed(value: unknown): value is { closed: true } {
 
 export function isAgentJoin(value: unknown): value is AgentJoin {
   return isRecord(value) && isAgentId(value.reviewId) && isAgentToken(value.agentToken)
-    && typeof value.url === 'string' && URL.canParse(value.url);
+    && typeof value.url === 'string' && URL.canParse(value.url)
+    && isNonemptyString(value.repoId) && isNonemptyString(value.repoPath);
+}
+
+export function isAgentReviewerLink(value: unknown): value is AgentReviewerLink {
+  return isRecord(value) && isAgentId(value.reviewId) && typeof value.url === 'string' && URL.canParse(value.url);
+}
+
+export function isAgentStatus(value: unknown): value is AgentStatus {
+  return isRecord(value) && isAgentId(value.reviewId) && isNonemptyString(value.repoId)
+    && isNonemptyString(value.repoPath) && isNonemptyString(value.branch)
+    && isTime(value.createdAt) && isTime(value.updatedAt) && typeof value.closed === 'boolean'
+    && (value.activeBatchId === null || isAgentId(value.activeBatchId)) && typeof value.batchDelivered === 'boolean'
+    && isCount(value.rounds) && isCount(value.openComments) && typeof value.reviewerConnected === 'boolean';
 }
 
 function isThread(value: unknown): boolean {
@@ -48,7 +70,7 @@ export function isAgentWait(value: unknown): value is AgentWait {
   if (!isRecord(value)) return false;
   if (value.kind === 'pending') return true;
   if (!isAgentId(value.reviewId)) return false;
-  if (value.kind === 'closed') return true;
+  if (value.kind === 'closed' || value.kind === 'superseded') return true;
   const { batch } = value;
   return value.kind === 'batch' && isRecord(batch) && isAgentId(batch.id) && isAgentId(batch.revisionId)
     && Array.isArray(batch.comments) && batch.comments.every(comment => isComment(comment) && isThread((comment as { thread?: unknown }).thread));

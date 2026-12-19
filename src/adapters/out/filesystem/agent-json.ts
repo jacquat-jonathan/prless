@@ -3,7 +3,7 @@ import type { AgentReply, AgentReplyInput, Batch, ReviewSession, Revision } from
 import { isComment, isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
-const isDigest = (value: unknown) => typeof value === 'string' && /^[a-f\d]{64}$/.test(value);
+const isDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f\d]{64}$/.test(value);
 
 function isRevision(value: unknown): value is Revision {
   return isRecord(value) && isId(value.id) && isNonemptyString(value.branch)
@@ -67,6 +67,14 @@ function hasValidReplyHistory(batches: Batch[], replies: AgentReply[]): boolean 
   });
 }
 
+/** Version 1 kept one reviewer digest; version 2 keeps the digest of every reviewer link still valid. */
+function reviewerDigestsOf(value: Record<string, unknown>): string[] | undefined {
+  const { version, reviewerDigest, reviewerDigests } = value;
+  if (version === 1) return reviewerDigests === undefined && isDigest(reviewerDigest) ? [reviewerDigest] : undefined;
+  if (reviewerDigest !== undefined || !Array.isArray(reviewerDigests) || !reviewerDigests.length) return undefined;
+  return reviewerDigests.every(isDigest) ? reviewerDigests : undefined;
+}
+
 export function decodeAgentReview(raw: string, id: string): ReviewSession {
   function invalid(): never {
     throw new AgentStorageError('Saved agent review has an invalid format. The original file was preserved.');
@@ -78,11 +86,13 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     return invalid();
   }
   if (!isRecord(value) || value.id !== id || !isId(id)) return invalid();
-  if (value.version !== 1) {
+  if (value.version !== 1 && value.version !== 2) {
     throw new AgentStorageError('Saved agent review uses an unsupported version. The original file was preserved.');
   }
-  const { version: _version, repoId, repoPath, agentDigest, reviewerDigest, closed, comments, versions, viewed, revisions, batches, replies } = value;
-  if (!isNonemptyString(repoId) || !isNonemptyString(repoPath) || !isDigest(agentDigest) || !isDigest(reviewerDigest)
+  const reviewerDigests = reviewerDigestsOf(value);
+  if (!reviewerDigests) return invalid();
+  const { repoId, repoPath, agentDigest, closed, comments, versions, viewed, revisions, batches, replies } = value;
+  if (!isNonemptyString(repoId) || !isNonemptyString(repoPath) || !isDigest(agentDigest)
     || typeof closed !== 'boolean' || !Array.isArray(comments) || !comments.every(isComment)
     || !isVersionMap(versions) || !isRecord(viewed) || !Object.values(viewed).every(isNonemptyString)
     || !Array.isArray(revisions) || !revisions.length || !revisions.every(isRevision)
@@ -95,7 +105,7 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     || !hasValidBatchHistory(batches, revisionIds)
     || !hasValidReplyHistory(batches, replies)) return invalid();
   return {
-    id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigest: reviewerDigest as string, closed,
+    id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests, closed,
     comments, versions, viewed: viewed as Record<string, string>, revisions, batches, replies,
   };
 }
