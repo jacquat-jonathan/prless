@@ -93,6 +93,8 @@ function harness() {
   const create = () => createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: { load, save },
+    snapshotTree: async () => null,
+    compareTrees: async () => [],
     capture: async (_path: string, _target: CompareTarget) => ({
       patch: 'patch', branch: 'main', files: [] as FileDiff[], commits: { base: null, tip: null },
     }),

@@ -20,7 +20,7 @@ function isHunk(value: unknown): value is Hunk {
 
 const fileStatuses: ReadonlySet<unknown> = new Set<FileDiff['status']>(['added', 'deleted', 'modified', 'renamed', 'binary']);
 
-function isFile(value: unknown): value is FileDiff {
+export function isFileDiff(value: unknown): value is FileDiff {
   return isRecord(value) && isNonemptyString(value.path) && (value.oldPath === undefined || isNonemptyString(value.oldPath))
     && fileStatuses.has(value.status) && isCount(value.added) && isCount(value.removed)
     && Array.isArray(value.hunks) && value.hunks.every(isHunk)
@@ -29,7 +29,7 @@ function isFile(value: unknown): value is FileDiff {
 
 export function isDiff(value: unknown, checkComment = isSavedComment): value is DiffResponse {
   return isRecord(value) && isNonemptyString(value.branch)
-    && Array.isArray(value.files) && value.files.every(isFile)
+    && Array.isArray(value.files) && value.files.every(isFileDiff)
     && Array.isArray(value.comments) && value.comments.every(checkComment)
     && isRecord(value.viewed) && Object.values(value.viewed).every(isNonemptyString);
 }

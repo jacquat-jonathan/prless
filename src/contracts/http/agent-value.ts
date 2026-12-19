@@ -1,8 +1,9 @@
 import type {
-  AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentRound, AgentStatus, AgentSubmission, AgentWait, Closure,
-  CompareTarget,
+  AgentJoin, AgentReply, AgentReview, AgentReviewerLink, AgentRevision, AgentRound, AgentRoundChanges, AgentStatus, AgentSubmission, AgentWait,
+  Closure, CompareTarget,
 } from './agent-contract';
 import { isComment, isNonemptyString, isRecord } from '../review-value';
+import { isFileDiff } from './review-response';
 
 export function isAgentId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
@@ -67,10 +68,24 @@ function isReply(value: unknown): value is AgentReply {
     && isAgentId(value.batchId) && isAgentId(value.revisionId) && isNonemptyString(value.text) && isOptionalOutcome(value.outcome);
 }
 
+function isRoundNumber(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
 function isRound(value: unknown): value is AgentRound {
-  return isRecord(value) && isAgentId(value.batchId) && Number.isSafeInteger(value.number) && (value.number as number) >= 1
+  return isRecord(value) && isAgentId(value.batchId) && isRoundNumber(value.number)
     && isAgentId(value.sentRevisionId) && (value.submittedRevisionId === null || isAgentId(value.submittedRevisionId))
-    && (value.summary === null || typeof value.summary === 'string');
+    && (value.summary === null || typeof value.summary === 'string')
+    && isTime(value.sentAt) && (value.answeredAt === null || isTime(value.answeredAt))
+    && isCount(value.replies) && typeof value.comparable === 'boolean';
+}
+
+/** The changes of one round, or word that they cannot be shown. */
+export function isAgentRoundChanges(value: unknown): value is AgentRoundChanges {
+  if (!isRecord(value) || !isAgentId(value.batchId) || !isRoundNumber(value.number)) return false;
+  if (value.kind === 'unavailable') return true;
+  return value.kind === 'changes' && isTime(value.sentAt) && isTime(value.answeredAt)
+    && Array.isArray(value.files) && value.files.every(isFileDiff);
 }
 
 export function isAgentReview(value: unknown): value is AgentReview {

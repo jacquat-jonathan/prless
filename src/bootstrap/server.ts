@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createReviewUseCases, type ReviewStorage } from '../application/review';
 import { createHttpServer } from '../adapters/in/http/server';
 import { createSubscriptions, type StartWatch } from '../adapters/in/http/subscriptions';
@@ -12,6 +12,7 @@ import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
 import { createAgentReviewStorage } from '../adapters/out/filesystem/agent-store';
 import { parseDiff } from '../adapters/out/git/parse';
+import { diffSnapshots, snapshotTarget } from '../adapters/out/git/snapshot';
 import { folderPicker, type PickFolder } from '../adapters/out/os/folder-picker';
 
 export function createApp(opts: {
@@ -37,6 +38,8 @@ export function createApp(opts: {
       console.error('reviewer: could not close watcher:', error);
     },
   );
+  /** Snapshot objects of one review, kept for as long as the review. */
+  const snapshotStore = (reviewId: string) => join(opts.dataDir, 'agent-snapshots', reviewId);
   const agentReviews = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: createAgentReviewStorage(opts.dataDir),
@@ -44,6 +47,12 @@ export function createApp(opts: {
       const [{ patch, commits }, branch] = await Promise.all([captureDiff(path, target), currentBranch(path)]);
       return { patch, branch, commits, files: parseDiff(patch) };
     },
+    // A failed snapshot is logged and leaves the round without its changes; it never fails a send or an answer.
+    snapshotTree: (path, reviewId, target) => snapshotTarget(path, snapshotStore(reviewId), target).catch((error: unknown) => {
+      appendLog(opts.dataDir, 'WARN', `agent snapshot of review ${reviewId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }),
+    compareTrees: async (path, reviewId, from, to) => parseDiff(await diffSnapshots(path, snapshotStore(reviewId), from, to)),
     reanchor,
     newId: randomUUID,
     now: () => new Date().toISOString(),

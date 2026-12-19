@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -409,3 +409,130 @@ it('lets the agent close a review without a verdict, never with one', async () =
     await rm(dataDir, { recursive: true, force: true });
   }
 }, 20_000);
+
+/** A served review of a temporary repository, driven over HTTP as the page and the agent do. */
+async function servedReview(files: Record<string, string>, target?: unknown) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-rounds-'));
+  const repo = await makeTmpRepo(files);
+  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const port = await app.start();
+  const prefix = `http://127.0.0.1:${port}`;
+  async function request(path: string, status: number, token: string | null, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (token !== null) headers.authorization = `Bearer ${token}`;
+    const response = await fetch(prefix + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const value = await response.json();
+    expect(response.status, JSON.stringify(value)).toBe(status);
+    return value;
+  }
+  const joined = await request('/api/agent/reviews', 201, null, { path: repo.dir, ...(target ? { target } : {}) });
+  const { reviewId, agentToken } = joined as { reviewId: string; agentToken: string };
+  const url = new URL(joined.url);
+  const reviewer = new URLSearchParams(url.hash.slice(1)).get('reviewer')!;
+  const protocol = `/api/agent/reviews/${reviewId}`;
+  const comments = `/api/repos/${url.searchParams.get('repo')}/comments?review=${reviewId}`;
+  const stored = async () => JSON.parse(await readFile(join(dataDir, 'agent-reviews', `${reviewId}.json`), 'utf8')) as {
+    revisions: { id: string; tree?: string }[];
+  };
+  return {
+    dataDir, repo, request, reviewId, agentToken, reviewer, protocol, stored,
+    /** Sends one new comment as a batch. */
+    async send(text = 'Please fix') {
+      const { id } = await request(comments, 200, reviewer, { scope: 'overall', text });
+      return { commentId: id as string, ...(await request(`${protocol}/send`, 200, reviewer, { ids: [id] })) as { batchId: string; revisionId: string } };
+    },
+    submit(batchId: string, commentId: string, summary?: string) {
+      return request(`${protocol}/submit`, 200, agentToken, { batchId, replies: [{ commentId, text: 'Done', outcome: 'fixed' }], summary }) as Promise<{ revisionId: string }>;
+    },
+    close: () => app.close(),
+  };
+}
+
+it('records a snapshot tree with each batch and answer in the data directory, and still sends when a snapshot fails', async () => {
+  const review = await servedReview({ 'a.txt': 'one\n' });
+  try {
+    await review.repo.write('a.txt', 'two\n');
+    const sent = await review.send();
+    await review.repo.write('b.txt', 'new\n');
+    const answered = await review.submit(sent.batchId, sent.commentId);
+    const { revisions } = await review.stored();
+    const tree = (id: string) => revisions.find(revision => revision.id === id)?.tree;
+    expect(revisions[0]).not.toHaveProperty('tree');
+    expect(tree(sent.revisionId)).toMatch(/^[0-9a-f]{40}$/);
+    expect(tree(answered.revisionId)).toMatch(/^[0-9a-f]{40}$/);
+    expect(tree(answered.revisionId)).not.toBe(tree(sent.revisionId));
+    expect((await readdir(join(review.dataDir, 'agent-snapshots', review.reviewId, 'objects'))).length).toBeGreaterThan(0);
+  } finally {
+    await review.close();
+  }
+
+  const failing = await servedReview({ 'a.txt': 'one\n' });
+  try {
+    // A file where the snapshot store should be: every snapshot of this review fails.
+    await mkdir(join(failing.dataDir, 'agent-snapshots'), { recursive: true });
+    await writeFile(join(failing.dataDir, 'agent-snapshots', failing.reviewId), 'not a folder');
+    const sent = await failing.send();
+    const answered = await failing.submit(sent.batchId, sent.commentId);
+    const { revisions } = await failing.stored();
+    for (const id of [sent.revisionId, answered.revisionId]) expect(revisions.find(revision => revision.id === id)).not.toHaveProperty('tree');
+    const log = await readFile(join(failing.dataDir, 'prless.log'), 'utf8');
+    expect(log.match(/\[WARN\] agent snapshot of review [0-9a-f-]{36} failed/g)).toHaveLength(2);
+  } finally {
+    await failing.close();
+  }
+});
+
+it('serves the reviewer what the agent changed in a round, and nobody else', async () => {
+  const review = await servedReview({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
+  try {
+    await review.repo.write('a.txt', 'reviewed\n');
+    const sent = await review.send();
+    const rounds = `${review.protocol}/rounds/${sent.batchId}`;
+    await review.request(rounds, 409, review.reviewer);
+    // The agent edits b.txt; a.txt stays as it was when the comments were sent.
+    await review.repo.write('b.txt', 'fixed\n');
+    await review.submit(sent.batchId, sent.commentId, 'Fixed b.\nMore detail.');
+    const changes = await review.request(rounds, 200, review.reviewer);
+    expect(changes).toMatchObject({ kind: 'changes', batchId: sent.batchId, number: 1, sentAt: expect.any(String), answeredAt: expect.any(String) });
+    expect(changes.files.map(({ path, status, added, removed }: { path: string; status: string; added: number; removed: number }) => [path, status, added, removed]))
+      .toEqual([['b.txt', 'modified', 1, 1]]);
+    expect((await review.request(review.protocol, 200, review.reviewer)).rounds).toEqual([{
+      batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: expect.any(String), summary: 'Fixed b.\nMore detail.',
+      sentAt: changes.sentAt, answeredAt: changes.answeredAt, replies: 1, comparable: true,
+    }]);
+    expect(await review.request(rounds, 403, review.agentToken)).toEqual({ code: 'agent_review_forbidden', error: 'Invalid review credentials' });
+    await review.request(rounds, 403, null);
+    expect(await review.request(`${review.protocol}/rounds/00000000-0000-4000-8000-000000000000`, 404, review.reviewer))
+      .toEqual({ code: 'agent_review_missing', error: 'Unknown batch' });
+    expect(await review.request(`${review.protocol}/rounds/not-a-batch`, 400, review.reviewer)).toEqual({ code: 'agent_review_invalid', error: 'Unknown batch id' });
+    await review.request(`${review.protocol}/rounds/${sent.batchId}/more`, 404, review.reviewer);
+    await review.request(rounds, 404, review.reviewer, {});
+
+    // A review stored before snapshots were taken has rounds that cannot be shown.
+    const file = join(review.dataDir, 'agent-reviews', `${review.reviewId}.json`);
+    const stored = JSON.parse(await readFile(file, 'utf8')) as { revisions: { tree?: string }[] };
+    for (const revision of stored.revisions) delete revision.tree;
+    await writeFile(file, JSON.stringify(stored));
+    expect(await review.request(rounds, 200, review.reviewer)).toEqual({ kind: 'unavailable', batchId: sent.batchId, number: 1 });
+    expect((await review.request(review.protocol, 200, review.reviewer)).rounds[0].comparable).toBe(false);
+  } finally {
+    await review.close();
+  }
+});
+
+it('shows a round of a branch review in which the agent committed its fix', async () => {
+  const review = await servedReview({ 'a.txt': 'one\n', 'b.txt': 'two\n' }, { mode: 'branch', base: 'main' });
+  try {
+    await review.repo.git('checkout', '-q', '-b', 'feature');
+    await review.repo.write('a.txt', 'feature work\n');
+    await review.repo.git('commit', '-q', '-am', 'feature');
+    const sent = await review.send();
+    await review.repo.write('b.txt', 'fixed\n');
+    await review.repo.git('commit', '-q', '-am', 'fix b');
+    await review.submit(sent.batchId, sent.commentId);
+    const changes = await review.request(`${review.protocol}/rounds/${sent.batchId}`, 200, review.reviewer);
+    expect(changes.files.map((file: { path: string }) => file.path)).toEqual(['b.txt']);
+  } finally {
+    await review.close();
+  }
+});

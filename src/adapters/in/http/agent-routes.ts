@@ -5,7 +5,7 @@ import type { CommentStatusAction } from '../../../domain/comment';
 import type { AgentReplyInput } from '../../../contracts/http/agent-contract';
 import { resolve } from 'node:path';
 import { decodeCommentInput, isRecord } from '../../../contracts/review-value';
-import { decodeTarget } from '../../../contracts/http/agent-value';
+import { decodeTarget, isAgentId } from '../../../contracts/http/agent-value';
 import type { CompareTarget, Verdict } from '../../../domain/types';
 
 type AgentReviews = ReturnType<typeof createAgentReviews>;
@@ -88,10 +88,16 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
         const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken);
         return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target)|\/rounds\/([^/]+))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
-      const [, id, action] = match;
+      const [, id, action, batchId] = match;
       const bearer = token(request);
+      if (batchId !== undefined) {
+        // What the agent changed in one round, for the reviewer page.
+        if (method !== 'GET') throw new AgentReviewError('missing', 'Unknown agent route');
+        if (!isAgentId(batchId)) throw new AgentReviewError('invalid', 'Unknown batch id');
+        return send(response, 200, await reviews.roundChanges(id, bearer, batchId));
+      }
       if (method === 'GET' && !action) return send(response, 200, await reviews.inspect(id, bearer));
       if (method === 'GET' && action === 'status') return send(response, 200, await reviews.status(id, bearer));
       if (method !== 'POST' || action === 'status') throw new AgentReviewError('missing', 'Unknown agent route');

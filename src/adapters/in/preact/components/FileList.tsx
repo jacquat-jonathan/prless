@@ -68,18 +68,20 @@ function FileRow(props: {
   allResolved?: boolean;
   isCurrent: boolean;
   locked?: boolean;
-  onViewed: (file: FileDiff, viewed: boolean) => void;
+  onViewed?: (file: FileDiff, viewed: boolean) => void;
 }) {
   const { item: { f, i, isViewed }, commentCount, allResolved, isCurrent, locked, onViewed } = props;
   return (
     <div class={`file-item${isViewed ? ' viewed' : ''}${isCurrent ? ' current' : ''}`}>
-      <input
-        type="checkbox"
-        checked={isViewed}
-        disabled={locked}
-        title="Mark as viewed"
-        onChange={(e) => onViewed(f, (e.target as HTMLInputElement).checked)}
-      />
+      {onViewed && (
+        <input
+          type="checkbox"
+          checked={isViewed}
+          disabled={locked}
+          title="Mark as viewed"
+          onChange={(e) => onViewed(f, (e.target as HTMLInputElement).checked)}
+        />
+      )}
       <a href={`#file-${i}`} aria-current={isCurrent ? 'location' : undefined}>
         <span class={`status status-${f.status}`} title={statusTitle(f)}>{STATUS[f.status]}</span>
         <span class="name">{f.path.slice(f.path.lastIndexOf('/') + 1)}</span>
@@ -104,7 +106,7 @@ function TreeNodes(props: {
   onToggleFolder: (folder: FolderNode, recursive: boolean) => void;
   current: number | null;
   locked?: boolean;
-  onViewed: (file: FileDiff, viewed: boolean) => void;
+  onViewed?: (file: FileDiff, viewed: boolean) => void;
 }) {
   const { nodes, unresolvedPaths, collapsed, forceExpanded, onToggleFolder, current, locked, onViewed } = props;
   return (
@@ -171,7 +173,8 @@ export function FileList(props: {
   files: FileDiff[];
   comments: Comment[];
   viewed: Record<string, string>;
-  onViewed: (file: FileDiff, viewed: boolean) => void;
+  /** Absent where files cannot be marked as viewed (a round's changes): no boxes and no progress. */
+  onViewed?: (file: FileDiff, viewed: boolean) => void;
   hideViewed?: boolean;
   onHideViewed?: (hide: boolean) => void;
   showResolved?: boolean;
@@ -247,12 +250,12 @@ export function FileList(props: {
             </div>
           )}
         </div>
-        <div class="progress-row">
+        {props.onViewed && <div class="progress-row">
           <div class="progress" role="progressbar" aria-label="Viewed files" aria-valuemin={0} aria-valuemax={files.length} aria-valuenow={done}>
             <div class="progress-fill" style={{ width: `${files.length ? Math.round((done / files.length) * 100) : 0}%` }} />
           </div>
           <span class="progress-text">{done} of {files.length} viewed</span>
-        </div>
+        </div>}
         <div class="file-filter">
           <input
             type="search"
