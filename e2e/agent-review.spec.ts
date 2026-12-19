@@ -364,7 +364,7 @@ test('reviewer invites an agent into a classic review and carries its comments',
     const reviewId = address.searchParams.get('review')!;
     expect(reviewId).toMatch(/^[0-9a-f-]{36}$/);
     expect(address.hash).toBe('');
-    await expect(page.getByRole('status', { name: 'Waiting for an agent to join' })).toBeVisible();
+    await expect(page.getByRole('status', { name: 'Agent not joined: waiting for an agent to join' })).toBeVisible();
     await expect(page.locator('.comment').filter({ hasText: 'Rename this line' })).toBeVisible();
     const message = await panel.locator('pre').textContent();
     const invitation = message!.match(/--invite (\S+)`/)![1];

@@ -12,6 +12,7 @@ import { PromptDialog } from './components/PromptDialog';
 import { SendBatchDialog } from './components/SendBatchDialog';
 import { InviteAgentDialog } from './components/InviteAgentDialog';
 import { InvitationPanel } from './components/InvitationPanel';
+import { AgentStatus } from './components/AgentStatus';
 import { CloseReviewDialog } from './components/CloseReviewDialog';
 import { ClosureNote } from './components/ClosureNote';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -27,16 +28,7 @@ import { ReviewContext, type ReviewCtx } from './review-context';
 import { missingReviewerToken, type Session } from '../../../application/session';
 import { reviewViewModel } from './view-model';
 import { jumpToFileIndex } from './navigation';
-import { describeTarget, type AgentReview, type Closure } from '../../../domain/agent-review';
-
-/** The status dot's label for a closed agent review. */
-function closedLabel(closure: Closure | null): string {
-  if (closure?.by === 'agent') return 'Agent review · closed by the agent';
-  if (closure?.verdict === 'approved') return 'Agent review · approved';
-  if (closure?.verdict === 'approved-commit') return 'Agent review · approved, commit requested';
-  if (closure?.verdict === 'dismissed') return 'Agent review · closed without approval';
-  return 'Agent review · closed';
-}
+import { describeTarget, type AgentReview } from '../../../domain/agent-review';
 
 const shallowEqual = (a: unknown[], b: unknown[]) =>
   a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
@@ -276,9 +268,6 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
   if (bindingMissing) return <div class="banner">{missingReviewerToken(reviewId ?? '')}</div>;
   // A review the page started waits for the agent that claims its invitation.
   const awaitingAgent = !!agent?.awaitingAgent && !agent.closed;
-  const agentStatusLabel = agent?.closed ? closedLabel(agent.closure)
-    : awaitingAgent ? 'Waiting for an agent to join' : agent?.agentConnected ? 'Agent connected' : 'No agent connected';
-  const agentStatusKind = agent?.closed ? 'closed' : agent?.agentConnected && !awaitingAgent ? 'connected' : 'disconnected';
   return (
     <div class="app">
       <header class="topbar">
@@ -292,7 +281,7 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
           >
             <Icon name="sidebar" />
           </button>
-          {agentMode && <span class={`status-dot ${agentStatusKind}`} role="status" aria-label={agentStatusLabel} title={agentStatusLabel} />}
+          {agentMode && <AgentStatus agent={agent ?? null} failed={!!agentError} />}
           <RepoPicker
             hideRepo={agentMode}
             repos={repos}
@@ -328,13 +317,13 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
                 )}
               </button>
               {agent?.activeBatchId && settings.notifyOnAnswer && permission === 'default' && (
-                <button class="quiet" title="Get a desktop notification when the agent answers" onClick={askPermission}>Notify me</button>
+                <button class="quiet notify-me" title="Get a desktop notification when the agent answers" onClick={askPermission}>Notify me</button>
               )}
             </>
           ) : (
             <>
-              <button class="quiet with-label" title="Start an agent review with these comments" disabled={!data || !session.canInvite} onClick={() => setDialog('invite')}>
-                Invite agent
+              <button class="with-label" aria-label="Invite agent" title="Start an agent review with these comments" disabled={!data || !session.canInvite} onClick={() => setDialog('invite')}>
+                <Icon name="invite" /><span class="label">Invite agent</span>
               </button>
               <button class="primary with-count" aria-label={`Copy as prompt (${open.length})`} onClick={() => setDialog('prompt')}>
                 <Icon name="copy" /> Copy as prompt <span class="count">{open.length}</span>

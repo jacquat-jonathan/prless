@@ -200,7 +200,7 @@ it('shows no closure note while the review is open', async () => {
   harness();
   await screen.findByText('Feedback');
   expect(screen.queryByRole('note')).toBeNull();
-  expect(screen.getByRole('status', { name: 'No agent connected' })).toBeTruthy();
+  expect(screen.getByRole('status', { name: 'Agent not waiting' })).toBeTruthy();
 });
 
 const answeredRound = (comparable = true) => ({
@@ -360,7 +360,7 @@ it('shows the invitation while no agent has joined, copies it, and cancels it as
   const panel = await screen.findByRole('region', { name: 'Invite an agent' });
   expect(within(panel).getByText('Waiting for an agent to join')).toBeTruthy();
   expect(panel.querySelector('pre')?.textContent).toBe(invitationMessage(invitation));
-  expect(screen.getByRole('status', { name: 'Waiting for an agent to join' })).toBeTruthy();
+  expect(screen.getByRole('status', { name: 'Agent not joined: waiting for an agent to join' }).textContent).toBe('Agent not joined');
   expect((await screen.findByRole('button', { name: 'Send to agent (1)' }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(within(panel).getByRole('button', { name: 'Copy message' }));
   await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(invitationMessage(invitation)));
@@ -381,6 +381,6 @@ it('explains a lost invitation, and drops the panel once an agent joins', async 
   await screen.findByText('The invitation is shown in the tab that started this review. If it is lost, cancel and invite again from the classic review.');
   api.inspect.mockResolvedValue({ ...agent, awaitingAgent: false, agentConnected: true });
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Invite an agent' })).toBeNull(), { timeout: 4000 });
-  expect(screen.getByRole('status', { name: 'Agent connected' })).toBeTruthy();
+  expect(screen.getByRole('status', { name: 'Agent connected' }).textContent).toBe('Agent connected');
   expect(screen.queryByRole('button', { name: 'Invite agent' })).toBeNull();
 });

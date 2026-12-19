@@ -40,10 +40,13 @@ button:disabled { opacity: 0.5; cursor: default; }
 .branch { flex: 0 1 auto; min-width: 80px; font-family: var(--code-font); font-size: 13px; font-weight: 600; color: var(--accent); background: var(--bg); border: 1px solid var(--accent); border-radius: 6px; padding: 3px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 460px; }
 .base-picker { display: inline-flex; align-items: center; gap: 6px; }
 .compare-label { font-size: 12px; color: var(--muted); }
+.agent-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .status-dot.connected { background: var(--plus); }
-.status-dot.disconnected { background: var(--minus); }
-.status-dot.closed { background: var(--muted); }
+.status-dot.idle { background: var(--muted); }
+.status-dot.invited { background: var(--comment-border); }
+.status-dot.closed { border: 1.5px solid var(--muted); }
+.status-dot.problem { background: var(--minus); }
 button.agent-waiting:disabled { opacity: 1; background: rgba(88, 166, 255, 0.14); border-color: var(--accent); color: var(--text); }
 .spinner { width: 12px; height: 12px; border: 2px solid rgba(88, 166, 255, 0.3); border-top-color: var(--accent); border-radius: 50%; flex: none; animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -60,6 +63,8 @@ button.with-count { display: inline-flex; align-items: center; gap: 6px; }
 .add-repo input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 @media (max-width: 1280px) { .search-field { min-width: 0; } .search-field .search-label { display: none; } }
 button.with-label { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 960px) { .topbar .agent-status .label { display: none; } } /* the agent's state keeps its dot, its words stay in the tooltip */
+@media (max-width: 800px) { .topbar .notify-me { display: none; } } /* still in Settings */
 @media (max-width: 1100px) {
   .topbar .seg[aria-label='Layout'] { display: none; } /* still on the l key, the palette and Settings */
   .topbar .with-label .label, .topbar .branch { display: none; }
