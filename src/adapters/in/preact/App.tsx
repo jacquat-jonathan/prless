@@ -210,6 +210,11 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
     : agent?.closed ? 'This review is closed.'
       : agent?.activeBatchId ? 'The agent is working on a batch; the compared range can change once it answers.'
         : 'The review is not ready.';
+  // The same reason in a few words beside the controls; a review still loading needs none.
+  const lockedHint = !targetLocked ? undefined
+    : agent?.closed ? 'Locked: the review is closed'
+      : agent?.activeBatchId ? 'Locked while the agent works'
+        : undefined;
   const triggerSendToAgent = () => {
     if (settings.confirmSendToAgent) setDialog('send-batch');
     else void session.sendToAgent(open.map((c) => c.id));
@@ -342,6 +347,7 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
             onRefresh={() => void session.refresh()}
             disabled={targetLocked}
             lockedReason={lockedReason}
+            lockedHint={lockedHint}
           />
           <span class="spacer" />
           {agent && <RoundPicker rounds={agent.rounds} current={round?.batchId ?? null} onPick={(batchId) => void session.showRound(batchId)} />}

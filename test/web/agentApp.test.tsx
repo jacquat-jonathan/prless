@@ -73,6 +73,7 @@ it('changes the compared range through the review and locks it while a batch is 
   const branch = () => screen.getByRole('button', { name: 'Branch vs base' }) as HTMLButtonElement;
   expect(branch().disabled).toBe(false);
   expect(branch().title).toBe('');
+  expect(document.querySelector('.locked-hint')).toBeNull();
   api.setTarget.mockResolvedValue({ target: { mode: 'branch', base: 'main' } });
   api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' } });
   fireEvent.click(branch());
@@ -88,6 +89,8 @@ it('changes the compared range through the review and locks it while a batch is 
     expect(control.disabled).toBe(true);
     expect(control.title).toBe(busy);
   }
+  // The reason is also in words beside the locked controls, not only in their tooltips.
+  expect(screen.getByText('Locked while the agent works')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
 
   api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' }, closed: true, closure: { by: 'reviewer', verdict: 'approved', note: null, at: null } });
@@ -95,6 +98,8 @@ it('changes the compared range through the review and locks it while a batch is 
   await screen.findByRole('status', { name: 'Agent review · approved' });
   expect(uncommitted().disabled).toBe(true);
   expect(uncommitted().title).toBe('This review is closed.');
+  expect(screen.getByText('Locked: the review is closed')).toBeTruthy();
+  expect(screen.queryByText('Locked while the agent works')).toBeNull();
 });
 it('requests the original capability when a reviewer link has no token', () => {
   history.replaceState(null, '', '/?repo=repo&review=missing');
@@ -257,8 +262,8 @@ it('leaves a round for the same file in all changes', async () => {
 it('keeps a round that cannot be shown out of reach of the card and the d key', async () => {
   const { agent } = harness();
   api.inspect.mockResolvedValue({ ...agent, rounds: [answeredRound(false)] });
-  const button = await screen.findByRole('button', { name: 'View round 1 changes' }, { timeout: 4000 }) as HTMLButtonElement;
-  expect(button.disabled).toBe(true);
+  await screen.findByText('Changes not available', {}, { timeout: 4000 });
+  expect(screen.queryByRole('button', { name: 'View round 1 changes' })).toBeNull();
   fireEvent.keyDown(document, { key: 'd' });
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(api.round).not.toHaveBeenCalled();

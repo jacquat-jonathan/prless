@@ -40,6 +40,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .branch { flex: 0 1 auto; min-width: 80px; font-family: var(--code-font); font-size: 13px; font-weight: 600; color: var(--accent); background: var(--bg); border: 1px solid var(--accent); border-radius: 6px; padding: 3px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 460px; }
 .base-picker { display: inline-flex; align-items: center; gap: 6px; }
 .compare-label { font-size: 12px; color: var(--muted); }
+.topbar-row > .locked-hint { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
 .agent-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .status-dot.connected { background: var(--plus); }
@@ -255,10 +256,16 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .agent-rounds details > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .agent-rounds details .round { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border); }
 .agent-rounds .round-changes { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+.agent-rounds .round-head .round-unavailable { margin: 0 0 0 auto; padding: 2px 8px; font-size: 12px; color: var(--muted); }
+.agent-rounds .round-unavailable[open] { flex-basis: 100%; }
+.agent-rounds .round-unavailable > summary { width: fit-content; margin-left: auto; cursor: pointer; }
+.agent-rounds .round-unavailable p { margin: 4px 0 0; }
 .round-strip { display: flex; align-items: flex-start; gap: 12px; margin: 16px 24px 0; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; font-size: 14px; line-height: 1.5; }
 .round-strip-text { flex: 1; min-width: 0; }
 .round-strip .round-summary { margin-top: 4px; color: var(--muted); }
 .round-strip > button { flex: none; }
+/* A picker at the right end of the bar opens its menu leftwards, so the menu stays on the page. */
+.topbar-row > .spacer ~ .dropdown .dropdown-menu { left: auto; right: 0; }
 .dropdown-option:disabled { opacity: 0.5; cursor: not-allowed; }
 .dropdown-option:disabled:hover { background: transparent; }
 .answer-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 16px 24px 0; padding: 10px 14px; border-radius: 8px; background: var(--panel); border: 1px solid var(--accent); }

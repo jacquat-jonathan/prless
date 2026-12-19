@@ -1,7 +1,7 @@
 import type { AgentReply, AgentRound } from '../../../../domain/agent-review';
 import type { ReplyOutcome } from '../../../../domain/types';
 import { Markdown } from './Markdown';
-import { UNAVAILABLE_ROUND } from './RoundPicker';
+import { UNAVAILABLE_ROUND_REASON, UNAVAILABLE_ROUND_SHORT } from './RoundPicker';
 
 /** How each outcome is counted, in this order; replies without one are counted as answered. */
 const COUNTED: [ReplyOutcome, string][] = [['fixed', 'fixed'], ['wont-fix', "won't fix"], ['question', 'question']];
@@ -21,16 +21,22 @@ function Round({ round, replies, onShowChanges }: { round: AgentRound; replies: 
       <div class="round-head">
         <span class="round-title">Round {round.number} · Agent</span>
         {line && <span class="round-counts">{line}</span>}
-        {onShowChanges && (
+        {onShowChanges && round.comparable && (
           <button
             class="quiet round-changes"
             aria-label={`View round ${round.number} changes`}
-            title={round.comparable ? 'Show only what the agent changed in this round' : UNAVAILABLE_ROUND}
-            disabled={!round.comparable}
+            title="Show only what the agent changed in this round"
             onClick={() => onShowChanges(round.batchId)}
           >
             View changes
           </button>
+        )}
+        {/* Said in words, with the reason one click or key away rather than only in a tooltip. */}
+        {onShowChanges && !round.comparable && (
+          <details class="round-unavailable">
+            <summary>{UNAVAILABLE_ROUND_SHORT}</summary>
+            <p>{UNAVAILABLE_ROUND_REASON}</p>
+          </details>
         )}
       </div>
       {/* The summary is the agent's text: it goes through the same element-only Markdown as comments. */}
