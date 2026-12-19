@@ -109,7 +109,8 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     id, repoId, repoPath, agentDigest: agentDigest as string, reviewerDigests,
     closure: closed ? { by: 'reviewer', verdict: null, note: null, at: null } : null,
     target: { mode: 'uncommitted' },
-    comments, versions, viewed: viewed as Record<string, string>, revisions,
+    comments, versions, viewed: viewed as Record<string, string>,
+    revisions: revisions.map(revision => ({ ...revision, target: (revision as Partial<Revision>).target ?? { mode: 'uncommitted' } })),
     batches: batches.map(batch => ({ ...batch, target: { mode: 'uncommitted' } })), replies,
   };
 }

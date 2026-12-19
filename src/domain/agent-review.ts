@@ -33,7 +33,10 @@ export type AgentReview = {
   replies: AgentReply[];
 };
 
-export type Revision = AgentRevision & { patch: string };
+/** The commits a capture compared: where its patch starts and the commit it ends at; null for an unborn repository. */
+export type Commits = { base: string | null; tip: string | null };
+/** A capture of the review's range. `commits` is absent only on revisions stored before commits were recorded. */
+export type Revision = AgentRevision & { patch: string; target: CompareTarget; commits?: Commits };
 type Submission = { revisionId: string; replies: AgentReplyInput[] };
 export type Batch = AgentFeedback & {
   /** The range the batch was captured with; its submission is captured with the same one. */
@@ -175,6 +178,12 @@ export function describeTarget(target: CompareTarget, branch = 'HEAD'): string {
 /** Whether the target shows the working tree: every target but a commit range between two refs. */
 export function includesWorkingTree(target: CompareTarget): boolean {
   return !(target.mode === 'branch' && target.head);
+}
+
+/** Whether HEAD moved between two captures of plain uncommitted changes: commits made in between are not in the diff. */
+export function headMoved(before: Revision, after: Revision): boolean {
+  const plain = before.target.mode === 'uncommitted' && before.target.head === undefined;
+  return plain && !!before.commits && !!after.commits && before.commits.tip !== after.commits.tip;
 }
 
 export function changeThread(review: ReviewSession, id: string, command: CommentCommand): Comment | null {

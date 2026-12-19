@@ -4,7 +4,7 @@ import { createAgentReviews } from '../src/application/agent-review';
 import {
   addReviewerDigest, hasCredential, MAX_REVIEWER_LINKS, summarizeReview, type ReviewSession,
 } from '../src/domain/agent-review';
-import type { Comment, FileDiff } from '../src/domain/types';
+import type { Comment, CompareTarget, FileDiff } from '../src/domain/types';
 
 const digestOf = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -13,7 +13,7 @@ function session(overrides: Partial<ReviewSession> = {}): ReviewSession {
     id: '00000000-0000-4000-8000-000000000001', repoId: 'repo', repoPath: '/repo',
     agentDigest: digestOf('agent'), reviewerDigests: [digestOf('reviewer-0')], closure: null,
     target: { mode: 'uncommitted' }, comments: [], versions: {}, viewed: {}, replies: [], batches: [],
-    revisions: [{ id: '00000000-0000-4000-8000-000000000002', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '' }],
+    revisions: [{ id: '00000000-0000-4000-8000-000000000002', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '', target: { mode: 'uncommitted' } }],
     ...overrides,
   };
 }
@@ -53,9 +53,9 @@ describe('reviewer links in the domain', () => {
       target: { mode: 'uncommitted' },
     });
     const revisions = [
-      { id: '00000000-0000-4000-8000-000000000002', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '' },
-      { id: '00000000-0000-4000-8000-000000000003', branch: 'feature', capturedAt: '2026-01-03T00:00:00.000Z', patch: '' },
-      { id: '00000000-0000-4000-8000-000000000004', branch: 'topic', capturedAt: '2026-01-02T00:00:00.000Z', patch: '' },
+      { id: '00000000-0000-4000-8000-000000000002', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '', target: { mode: 'uncommitted' } as const },
+      { id: '00000000-0000-4000-8000-000000000003', branch: 'feature', capturedAt: '2026-01-03T00:00:00.000Z', patch: '', target: { mode: 'uncommitted' } as const },
+      { id: '00000000-0000-4000-8000-000000000004', branch: 'topic', capturedAt: '2026-01-02T00:00:00.000Z', patch: '', target: { mode: 'uncommitted' } as const },
     ];
     const comments = [
       comment('a', 'open', '2026-01-01T12:00:00.000Z'),
@@ -93,7 +93,9 @@ function harness() {
   const create = () => createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: { load, save },
-    capture: async (_path: string): Promise<{ patch: string; branch: string; files: FileDiff[] }> => ({ patch: 'patch', branch: 'main', files: [] }),
+    capture: async (_path: string, _target: CompareTarget) => ({
+      patch: 'patch', branch: 'main', files: [] as FileDiff[], commits: { base: null, tip: null },
+    }),
     reanchor: (comment: Comment) => comment,
     newId: () => `00000000-0000-4000-8000-${String(identity--).padStart(12, '0')}`,
     issueToken: () => `token-${++token}`,

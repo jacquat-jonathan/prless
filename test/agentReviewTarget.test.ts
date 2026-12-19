@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  checkTarget, closedResult, closeReview, describeTarget, includesWorkingTree, sameTarget, type ReviewSession,
+  checkTarget, closedResult, closeReview, describeTarget, headMoved, includesWorkingTree, sameTarget,
+  type Commits, type ReviewSession, type Revision,
 } from '../src/domain/agent-review';
 import type { CompareTarget } from '../src/domain/types';
 
@@ -83,5 +84,25 @@ describe('closeReview', () => {
     expect(closeReview(review, { by: 'agent', verdict: null, note: 'later', at: '2026-01-02T00:00:00.000Z' })).toBe(first);
     expect(review.closure).toBe(first);
     expect(closedResult(review)).toEqual({ kind: 'closed', reviewId: 'review' });
+  });
+});
+
+describe('headMoved', () => {
+  const revision = (target: CompareTarget, commits?: Commits): Revision => ({
+    id: 'revision', branch: 'main', capturedAt: '2026-01-01T00:00:00.000Z', patch: '', target, ...(commits ? { commits } : {}),
+  });
+  const plain: CompareTarget = { mode: 'uncommitted' };
+  const at = (tip: string | null): Commits => ({ base: tip, tip });
+
+  it.each([
+    ['HEAD moved under uncommitted changes', revision(plain, at('a')), revision(plain, at('b')), true],
+    ['HEAD was born under uncommitted changes', revision(plain, at(null)), revision(plain, at('b')), true],
+    ['HEAD stayed', revision(plain, at('a')), revision(plain, at('a')), false],
+    ['a branch range keeps commits', revision({ mode: 'branch', base: 'main' }, at('a')), revision({ mode: 'branch', base: 'main' }, at('b')), false],
+    ['a stack layer is compared', revision({ mode: 'uncommitted', head: 'layer' }, at('a')), revision({ mode: 'uncommitted', head: 'layer' }, at('b')), false],
+    ['the earlier revision has no commits', revision(plain), revision(plain, at('b')), false],
+    ['the later revision has no commits', revision(plain, at('a')), revision(plain), false],
+  ])('%s: %s', (_name, before, after, moved) => {
+    expect(headMoved(before, after)).toBe(moved);
   });
 });

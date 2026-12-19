@@ -16,7 +16,10 @@ function fixture(): ReviewSession {
   const comment: Comment = {
     id: randomUUID(), scope: 'overall', status: 'answered', text: 'Please revise', createdAt: timestamp, outdated: false,
   };
-  const initial = { id: randomUUID(), branch: 'main', capturedAt: timestamp, patch: 'original patch' };
+  const initial = {
+    id: randomUUID(), branch: 'main', capturedAt: timestamp, patch: 'original patch',
+    target: { mode: 'uncommitted' as const }, commits: { base: 'a'.repeat(40), tip: 'b'.repeat(40) },
+  };
   const submitted = { ...initial, id: randomUUID(), patch: 'updated checkout' };
   const reply = { commentId: comment.id, text: 'Revised' };
   const batch = {

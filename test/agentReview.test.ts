@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createAgentReviews } from '../src/application/agent-review';
-import type { ReviewSession } from '../src/domain/agent-review';
-import type { Comment, FileDiff } from '../src/domain/types';
+import type { Commits, ReviewSession } from '../src/domain/agent-review';
+import type { Comment, CompareTarget, FileDiff } from '../src/domain/types';
+
+type Capture = { patch: string; branch: string; files: FileDiff[]; commits: Commits };
 
 function deferred() {
   let resolve!: () => void;
@@ -20,8 +22,9 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
   let token = 0;
   let identity = 999;
   let patch = 'initial patch';
-  const capture = vi.fn(async (_path: string): Promise<{ patch: string; branch: string; files: FileDiff[] }> => ({
-    patch, branch: 'main', files: [],
+  let commits: Commits = { base: 'a'.repeat(40), tip: 'a'.repeat(40) };
+  const capture = vi.fn(async (_path: string, _target: CompareTarget): Promise<Capture> => ({
+    patch, branch: 'main', files: [], commits,
   }));
   const reanchor = vi.fn((comment: Comment, _files: FileDiff[]) => comment);
   const load = vi.fn(async (id: string) => structuredClone(data.get(id)));
@@ -37,14 +40,18 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
     now: () => '2026-01-01T00:00:00.000Z',
     waitMs: waitMs ?? undefined,
   });
-  return { create, capture, reanchor, load, save, data, setPatch(next: string) { patch = next; } };
+  return {
+    create, capture, reanchor, load, save, data,
+    setPatch(next: string) { patch = next; },
+    setCommits(next: Commits) { commits = next; },
+  };
 }
 
 it('replays one immutable batch across restart and an identical submission without recapturing Git', async () => {
   const setup = harness();
   const first = setup.create();
   const { reviewId, reviewerToken, agentToken } = await first.join('repo', '/repo');
-  expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo');
+  expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo', { mode: 'uncommitted' });
   expect(await first.inspect(reviewId, reviewerToken)).toEqual({
     id: reviewId, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' },
     activeBatchId: null, agentConnected: false,
@@ -91,6 +98,10 @@ it('replays one immutable batch across restart and an identical submission witho
     { ...a, status: 'answered' }, { ...b, status: 'open', text: 'New draft' },
   ]);
   expect(setup.data.get(reviewId)?.revisions.map(item => item.patch)).toEqual(['initial patch', 'reviewed patch', 'new checkout']);
+  expect(setup.data.get(reviewId)?.revisions.map(({ target, commits }) => ({ target, commits }))).toEqual(Array(3).fill({
+    target: { mode: 'uncommitted' }, commits: { base: 'a'.repeat(40), tip: 'a'.repeat(40) },
+  }));
+  expect(setup.capture.mock.calls.map(([, target]) => target)).toEqual(Array(4).fill({ mode: 'uncommitted' }));
   expect((await restarted.inspect(reviewId, reviewerToken)).replies).toEqual(expect.arrayContaining(replies.map(reply => expect.objectContaining({
     ...reply, author: 'agent', batchId: publication.batchId, revisionId: submitted.revisionId,
   }))));
@@ -228,7 +239,7 @@ it('keeps matching viewed hashes and persists the removal of stale markers', asy
   await service.setViewed(reviewId, reviewerToken, 'stale.ts', 'prior');
   expect(setup.data.get(reviewId)?.viewed).toEqual({ 'kept.ts': 'stable', 'stale.ts': 'prior' });
   const files = [file, { ...file, path: 'stale.ts', hash: 'changed' }];
-  setup.capture.mockResolvedValue({ files, branch: 'topic', patch: 'working patch' });
+  setup.capture.mockResolvedValue({ files, branch: 'topic', patch: 'working patch', commits: { base: null, tip: null } });
   expect(await service.snapshot(reviewId, reviewerToken)).toEqual({
     files, branch: 'topic', viewed: { 'kept.ts': 'stable' }, comments: [],
   });
@@ -325,7 +336,7 @@ it('uses the live checkout for snapshots and freezes the anchored comment in the
   const files: FileDiff[] = [{
     path: anchor.path, status: 'modified', added: 2, removed: 0, hunks: [], collapsedByDefault: false, hash: 'moved',
   }];
-  setup.capture.mockResolvedValue({ files, branch: 'feature', patch: 'relocated patch' });
+  setup.capture.mockResolvedValue({ files, branch: 'feature', patch: 'relocated patch', commits: { base: null, tip: null } });
   setup.reanchor.mockReturnValue(relocated);
   expect(await service.snapshot(reviewId, reviewerToken)).toEqual({
     files, viewed: {}, branch: 'feature', comments: [relocated],

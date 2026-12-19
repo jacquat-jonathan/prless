@@ -1,11 +1,11 @@
 import {
   activeBatch, addReviewerDigest, AgentReviewError, changeThread, closedResult, closeReview, hasCredential, publicReview, publishBatch, publishSubmission,
   requireOpen, sortedReplies, summarizeReview,
-  type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type ReviewSession, type Revision,
+  type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type Commits, type ReviewSession, type Revision,
 } from '../domain/agent-review';
 import { currentViewed } from '../domain/viewed';
 import { createComment, threadBefore, type CommentCommand, type CommentInput } from '../domain/comment';
-import type { Comment, FileDiff } from '../domain/types';
+import type { Comment, CompareTarget, FileDiff } from '../domain/types';
 import type { Query } from './review-model';
 
 export type AgentWait =
@@ -22,11 +22,11 @@ export type AgentReviewStorage = {
   load(id: string): Promise<ReviewSession | undefined>;
   save(review: ReviewSession): Promise<void>;
 };
-type Capture = { patch: string; branch: string; files: FileDiff[] };
+export type Capture = { patch: string; branch: string; files: FileDiff[]; commits: Commits };
 type Role = 'agent' | 'reviewer';
 type Dependencies = {
   storage: AgentReviewStorage;
-  capture: (path: string, query?: Query) => Promise<Capture>;
+  capture: (path: string, target: CompareTarget) => Promise<Capture>;
   reanchor: (comment: Comment, files: FileDiff[]) => Comment;
   newId: () => string;
   now: () => string;
@@ -64,8 +64,8 @@ export function createAgentReviews(dependencies: Dependencies) {
     });
   }
 
-  function revision(snapshot: Capture): Revision {
-    return { id: newId(), branch: snapshot.branch, patch: snapshot.patch, capturedAt: now() };
+  function revision(snapshot: Capture, target: CompareTarget): Revision {
+    return { id: newId(), branch: snapshot.branch, patch: snapshot.patch, target, commits: snapshot.commits, capturedAt: now() };
   }
 
   function edit<T>(id: string, token: string, mutate: (review: ReviewSession) => T): Promise<T> {
@@ -106,10 +106,11 @@ export function createAgentReviews(dependencies: Dependencies) {
     async join(repoId: string, repoPath: string) {
       const agentToken = issueToken();
       const reviewerToken = issueToken();
-      const initial = revision(await capture(repoPath));
+      const target: CompareTarget = { mode: 'uncommitted' };
+      const initial = revision(await capture(repoPath, target), target);
       const review: ReviewSession = {
         id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigests: [digest(reviewerToken)],
-        closure: null, target: { mode: 'uncommitted' }, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
+        closure: null, target, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
       };
       await storage.save(review);
       return { reviewId: review.id, agentToken, reviewerToken };
@@ -142,7 +143,7 @@ export function createAgentReviews(dependencies: Dependencies) {
     snapshot(id: string, token: string, query?: Query) {
       return serialize(id, async () => {
         const review = await load(id, 'reviewer', token);
-        const { files, branch } = await capture(review.repoPath, query);
+        const { files, branch } = await capture(review.repoPath, query ?? review.target);
         const viewed = currentViewed(review.viewed, files);
         if (viewed !== review.viewed) {
           review.viewed = viewed;
@@ -184,8 +185,8 @@ export function createAgentReviews(dependencies: Dependencies) {
         if (!ids.length || selected.length !== ids.length) {
           throw new AgentReviewError('invalid', 'A batch must contain open comments from this review');
         }
-        const snapshot = await capture(review.repoPath);
-        const captured = revision(snapshot);
+        const snapshot = await capture(review.repoPath, review.target);
+        const captured = revision(snapshot, review.target);
         const batch = {
           id: newId(), revisionId: captured.id, target: review.target, versions: {}, delivered: false,
           comments: selected.map(comment => reanchor(comment, snapshot.files)),
@@ -244,7 +245,7 @@ export function createAgentReviews(dependencies: Dependencies) {
         )) {
           throw new AgentReviewError('invalid', 'Replies must be nonempty and refer to distinct threads in the batch');
         }
-        const captured = revision(await capture(review.repoPath));
+        const captured = revision(await capture(review.repoPath, batch.target), batch.target);
         publishSubmission(review, batch, captured, replies, newId);
         await storage.save(review);
         return { kind: 'submitted', reviewId: id, batchId, revisionId: captured.id };
