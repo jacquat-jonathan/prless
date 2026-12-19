@@ -1,5 +1,6 @@
 import {
-  activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, publicReview, publishBatch, publishSubmission,
+  activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, isReplyOutcome,
+  optionalText, publicReview, publishBatch, publishSubmission,
   requireOpen, sameTarget, sortedReplies, summarizeReview,
   type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type Commits, type ReviewSession, type Revision,
 } from '../domain/agent-review';
@@ -16,6 +17,8 @@ export type AgentWait =
 /** A review as the agent sees it, with whether a reviewer page asked for it lately. */
 export type AgentStatus = AgentReviewSummary & { reviewerConnected: boolean };
 /** `warning` tells the agent something about the round it should pass on, such as commits left out of the diff. */
+/** The agent's answer to a batch: one reply per thread it answers, and an optional Markdown summary of the round. */
+export type AgentSubmissionInput = { replies: AgentReplyInput[]; summary?: string };
 export type AgentSubmission = { kind: 'submitted'; reviewId: string; batchId: string; revisionId: string; warning?: string };
 
 export type AgentReviewStorage = {
@@ -242,14 +245,18 @@ export function createAgentReviews(dependencies: Dependencies) {
         if (!signal.aborted) lastSeen.set(id, clock());
       }
     },
-    submit(id: string, token: string, batchId: string, input: AgentReplyInput[]): Promise<AgentSubmission> {
+    submit(id: string, token: string, batchId: string, input: AgentSubmissionInput): Promise<AgentSubmission> {
       return serialize(id, async () => {
         const review = await load(id, 'agent', token);
         const batch = review.batches.find(candidate => candidate.id === batchId);
         if (!batch) throw new AgentReviewError('missing', 'Unknown batch');
-        const replies = sortedReplies(input);
+        if (input.replies.some(reply => reply.outcome !== undefined && !isReplyOutcome(reply.outcome))) {
+          throw new AgentReviewError('invalid', 'outcome must be fixed, wont-fix or question');
+        }
+        const replies = sortedReplies(input.replies);
+        const summary = optionalText(input.summary, 'Summary');
         if (batch.submission) {
-          if (JSON.stringify(batch.submission.replies) !== JSON.stringify(replies)) {
+          if (JSON.stringify(batch.submission.replies) !== JSON.stringify(replies) || (batch.submission.summary ?? null) !== summary) {
             throw new AgentReviewError('conflict', 'This batch already has a different submission');
           }
           return { kind: 'submitted', reviewId: id, batchId, revisionId: batch.submission.revisionId };
@@ -263,7 +270,7 @@ export function createAgentReviews(dependencies: Dependencies) {
         }
         const captured = revision(await capture(review.repoPath, batch.target), batch.target);
         const sent = review.revisions.find(candidate => candidate.id === batch.revisionId)!;
-        publishSubmission(review, batch, captured, replies, newId);
+        publishSubmission(review, batch, captured, replies, newId, summary);
         await storage.save(review);
         const result: AgentSubmission = { kind: 'submitted', reviewId: id, batchId, revisionId: captured.id };
         if (!headMoved(sent, captured)) return result;

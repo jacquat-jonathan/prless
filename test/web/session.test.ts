@@ -381,7 +381,7 @@ describe('review session', () => {
 
   it('keeps a post-send inspection error until a later inspection succeeds', async () => {
     const { client } = setup();
-    const state = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [] };
+    const state = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
     const agent = { inspect: vi.fn().mockResolvedValueOnce(state).mockRejectedValueOnce(new Error('inspection failed')).mockResolvedValue({ ...state, activeBatchId: 'batch' }), send: vi.fn().mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }), close: vi.fn(), setTarget: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
@@ -397,7 +397,7 @@ describe('review session', () => {
     const { client } = setup();
     const stale = deferred<import('../../src/contracts/http/agent-contract').AgentReview>();
     const sending = deferred<{ batchId: string; revisionId: string }>();
-    const before = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [] };
+    const before = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
     const agent = { inspect: vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ ...before, activeBatchId: 'batch' }), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     void session.initialize();
@@ -417,7 +417,7 @@ describe('review session', () => {
   it('does not inspect or reload after a send finishes following disposal', async () => {
     const { client } = setup();
     const sending = deferred<{ batchId: string; revisionId: string }>();
-    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [] };
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
     const agent = { inspect: vi.fn().mockResolvedValue(review), send: vi.fn().mockReturnValue(sending.promise), close: vi.fn(), setTarget: vi.fn() };
     const session = createSession(client, { agent, preferred: 'a' });
     await session.initialize();
@@ -436,7 +436,7 @@ describe('review session', () => {
 describe('the compared range of an agent review', () => {
   type Review = import('../../src/contracts/http/agent-contract').AgentReview;
   const review = (target: Review['target'], activeBatchId: string | null = null): Review => ({
-    id: 'review', repoId: 'a', closed: false, closure: null, target, activeBatchId, revisions: [], replies: [],
+    id: 'review', repoId: 'a', closed: false, closure: null, target, activeBatchId, revisions: [], replies: [], rounds: [],
   });
   const branch = { mode: 'branch', base: 'main' } as const;
   function agentSetup(first: Promise<Review> | Review) {

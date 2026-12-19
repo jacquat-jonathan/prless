@@ -199,7 +199,7 @@ describe('the compare target of a review', () => {
     });
     expect(setup.data.get(reviewId)?.target).toEqual(branch);
 
-    await setup.service.submit(reviewId, agentToken, batchId, []);
+    await setup.service.submit(reviewId, agentToken, batchId, { replies: [] });
     expect(await setup.service.setTarget(reviewId, reviewerToken, layer)).toEqual({ target: layer });
     await setup.service.close(reviewId, reviewerToken);
     await expect(setup.service.setTarget(reviewId, reviewerToken, branch)).rejects.toMatchObject({
@@ -214,27 +214,27 @@ describe('the compare target of a review', () => {
     const first = await setup.service.addComment(plain.reviewId, plain.reviewerToken, { scope: 'overall', text: 'Fix it' });
     const sent = await setup.service.send(plain.reviewId, plain.reviewerToken, [first.id]);
     setup.moveHead('c'.repeat(40));
-    const submitted = await setup.service.submit(plain.reviewId, plain.agentToken, sent.batchId, []);
+    const submitted = await setup.service.submit(plain.reviewId, plain.agentToken, sent.batchId, { replies: [] });
     expect(submitted).toEqual({
       kind: 'submitted', reviewId: plain.reviewId, batchId: sent.batchId, revisionId: expect.any(String),
       warning: 'HEAD moved since this batch was sent, and this review compares uncommitted changes, so your commits are not in the diff. Ask the reviewer to compare the branch with its base.',
     });
     expect(setup.capture).toHaveBeenLastCalledWith('/repo', { mode: 'uncommitted' });
     const captures = setup.capture.mock.calls.length;
-    expect(await setup.service.submit(plain.reviewId, plain.agentToken, sent.batchId, [])).toEqual({
+    expect(await setup.service.submit(plain.reviewId, plain.agentToken, sent.batchId, { replies: [] })).toEqual({
       kind: 'submitted', reviewId: plain.reviewId, batchId: sent.batchId, revisionId: submitted.revisionId,
     });
     expect(setup.capture).toHaveBeenCalledTimes(captures);
 
     const second = await setup.service.addComment(plain.reviewId, plain.reviewerToken, { scope: 'overall', text: 'Again' });
     const resent = await setup.service.send(plain.reviewId, plain.reviewerToken, [second.id]);
-    expect(await setup.service.submit(plain.reviewId, plain.agentToken, resent.batchId, [])).not.toHaveProperty('warning');
+    expect(await setup.service.submit(plain.reviewId, plain.agentToken, resent.batchId, { replies: [] })).not.toHaveProperty('warning');
 
     const ranged = await setup.service.join('repo', '/repo', branch);
     const third = await setup.service.addComment(ranged.reviewId, ranged.reviewerToken, { scope: 'overall', text: 'Commit it' });
     const batch = await setup.service.send(ranged.reviewId, ranged.reviewerToken, [third.id]);
     setup.moveHead('d'.repeat(40));
-    expect(await setup.service.submit(ranged.reviewId, ranged.agentToken, batch.batchId, [])).not.toHaveProperty('warning');
+    expect(await setup.service.submit(ranged.reviewId, ranged.agentToken, batch.batchId, { replies: [] })).not.toHaveProperty('warning');
     expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
   });
 
@@ -244,7 +244,7 @@ describe('the compare target of a review', () => {
     const comment = await setup.service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Check' });
     const { batchId } = await setup.service.send(reviewId, reviewerToken, [comment.id]);
     setup.data.get(reviewId)!.target = { mode: 'uncommitted' };
-    const { revisionId } = await setup.service.submit(reviewId, agentToken, batchId, []);
+    const { revisionId } = await setup.service.submit(reviewId, agentToken, batchId, { replies: [] });
     expect(setup.capture).toHaveBeenLastCalledWith('/repo', branch);
     expect(setup.data.get(reviewId)?.revisions.find(revision => revision.id === revisionId)?.target).toEqual(branch);
   });

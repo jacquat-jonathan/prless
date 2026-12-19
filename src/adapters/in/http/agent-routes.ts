@@ -101,7 +101,7 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       if (action === 'close') return send(response, 200, await reviews.close(id, bearer));
       if (action === 'submit') {
         const { batchId, replies } = object(await readBody(request));
-        return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), parseReplies(replies)));
+        return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), { replies: parseReplies(replies) }));
       }
       if (action !== 'wait') throw new AgentReviewError('missing', 'Unknown agent route');
       const lifetime = new AbortController();

@@ -23,6 +23,13 @@ export { VERDICTS, type Verdict } from './types';
 /** The longest round summary or closing note, in characters. */
 export const MAX_TEXT_LENGTH = 4000;
 
+/** Optional free text from either side: trimmed, null when blank, refused over MAX_TEXT_LENGTH, never cut. */
+export function optionalText(value: string | undefined, field: string): string | null {
+  const text = value?.trim() ?? '';
+  if (text.length > MAX_TEXT_LENGTH) throw new AgentReviewError('invalid', `${field} must be at most ${MAX_TEXT_LENGTH} characters`);
+  return text || null;
+}
+
 export function isReplyOutcome(value: unknown): value is ReplyOutcome {
   return (REPLY_OUTCOMES as readonly unknown[]).includes(value);
 }
@@ -30,6 +37,15 @@ export function isReplyOutcome(value: unknown): value is ReplyOutcome {
 export function isVerdict(value: unknown): value is Verdict {
   return (VERDICTS as readonly unknown[]).includes(value);
 }
+
+/** One batch and its answer: the revisions it was sent and answered at, and the agent's summary of the round. */
+export type AgentRound = {
+  batchId: string;
+  number: number;
+  sentRevisionId: string;
+  submittedRevisionId: string | null;
+  summary: string | null;
+};
 
 export type AgentReview = {
   id: string;
@@ -41,6 +57,7 @@ export type AgentReview = {
   agentConnected?: boolean;
   revisions: AgentRevision[];
   replies: AgentReply[];
+  rounds: AgentRound[];
 };
 
 /** The commits a capture compared: where its patch starts and the commit it ends at; null for an unborn repository. */
@@ -141,7 +158,19 @@ export function publicReview(review: ReviewSession): AgentReview {
     activeBatchId: activeBatch(review)?.id ?? null,
     revisions: review.revisions.map(({ id, branch, capturedAt }) => ({ id, branch, capturedAt })),
     replies: review.replies,
+    rounds: reviewRounds(review),
   };
+}
+
+/** Every batch as a round, numbered from 1 in the order they were sent. */
+export function reviewRounds(review: ReviewSession): AgentRound[] {
+  return review.batches.map((batch, index) => ({
+    batchId: batch.id,
+    number: index + 1,
+    sentRevisionId: batch.revisionId,
+    submittedRevisionId: batch.submission?.revisionId ?? null,
+    summary: batch.submission?.summary ?? null,
+  }));
 }
 
 export function requireOpen(review: ReviewSession) {
@@ -223,19 +252,22 @@ export function publishBatch(review: ReviewSession, batch: Batch, revision: Revi
   review.batches.push(batch);
 }
 
+/** Replies in thread order, an outcome kept only when given, so a reply in the old shape compares equal to itself. */
 export function sortedReplies(replies: AgentReplyInput[]): AgentReplyInput[] {
-  return replies.map(({ commentId, text }) => ({ commentId, text })).sort((a, b) => a.commentId.localeCompare(b.commentId));
+  return replies.map(({ commentId, text, outcome }) => ({ commentId, text, ...(outcome ? { outcome } : {}) }))
+    .sort((a, b) => a.commentId.localeCompare(b.commentId));
 }
 
+/** Publishes the agent's answer to a batch. Every outcome answers a thread left unchanged since the batch. */
 export function publishSubmission(
-  review: ReviewSession, batch: Batch, revision: Revision, replies: AgentReplyInput[], newId: () => string,
+  review: ReviewSession, batch: Batch, revision: Revision, replies: AgentReplyInput[], newId: () => string, summary: string | null,
 ) {
-  for (const { commentId, text } of replies) {
-    review.replies.push({ id: newId(), batchId: batch.id, revisionId: revision.id, commentId, text, author: 'agent' });
-    if (review.versions[commentId] === batch.versions[commentId]) {
-      changeThread(review, commentId, { type: 'answer' });
+  for (const reply of replies) {
+    review.replies.push({ id: newId(), batchId: batch.id, revisionId: revision.id, ...reply, author: 'agent' });
+    if (review.versions[reply.commentId] === batch.versions[reply.commentId]) {
+      changeThread(review, reply.commentId, { type: 'answer' });
     }
   }
-  batch.submission = { revisionId: revision.id, replies };
+  batch.submission = { revisionId: revision.id, replies, ...(summary === null ? {} : { summary }) };
   review.revisions.push(revision);
 }
