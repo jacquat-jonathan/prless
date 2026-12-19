@@ -9,6 +9,14 @@ A PR-style local review page for Git changes, **without a PR**. Review uncommitt
 
 `prless` never writes into the repository you review. Comments and viewed state are stored in your OS application data directory (macOS: `~/Library/Application Support/prless`, Linux: `$XDG_DATA_HOME/prless`, Windows: `%LOCALAPPDATA%\prless`).
 
+![A classic prless review: the changed files on the left, a TypeScript diff on the right, and a line comment under the changed code](docs/images/classic-review.png)
+
+*A classic review: comment on lines of your uncommitted changes, then copy the comments as a prompt.*
+
+![An agent review after one round: the Rounds card with the agent's summary and outcome counts, and a comment thread with the agent's reply marked Fixed](docs/images/agent-review.png)
+
+*An agent review: the agent answers a batch of comments, each reply with its outcome, and sums up the round.*
+
 ## Install & Run
 
 ```sh
