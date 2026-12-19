@@ -6,7 +6,7 @@ import type { AgentReplyInput } from '../../../contracts/http/agent-contract';
 import { resolve } from 'node:path';
 import { decodeCommentInput, isRecord } from '../../../contracts/review-value';
 import { decodeTarget } from '../../../contracts/http/agent-value';
-import type { CompareTarget } from '../../../domain/types';
+import type { CompareTarget, Verdict } from '../../../domain/types';
 
 type AgentReviews = ReturnType<typeof createAgentReviews>;
 type Dependencies = {
@@ -105,7 +105,11 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
         return send(response, 200, await reviews.send(id, bearer, stringList(ids)));
       }
       if (action === 'target') return send(response, 200, await reviews.setTarget(id, bearer, target(await readBody(request))));
-      if (action === 'close') return send(response, 200, await reviews.close(id, bearer));
+      if (action === 'close') {
+        // The verdict is checked by the service; the agent has its own route, without one.
+        const { verdict, note } = object(await readBody(request));
+        return send(response, 200, await reviews.close(id, bearer, { verdict: verdict as Verdict, note: optionalString(note, 'note') }));
+      }
       if (action === 'submit') {
         const { batchId, replies, summary } = object(await readBody(request));
         const input = { replies: parseReplies(replies), summary: optionalString(summary, 'summary') };

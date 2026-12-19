@@ -232,3 +232,55 @@ describe('reply outcomes and round summaries', () => {
     expect(Object.keys(plain![1])).toEqual(['author', 'text']);
   });
 });
+
+describe('closing a review with a verdict', () => {
+  it('requires a verdict from the reviewer and stores it with the note and the time', async () => {
+    const { service, save, data, reviewId, reviewerToken } = await batchOfFour();
+    save.mockClear();
+    for (const verdict of [undefined, '', 'lgtm', 'Approved', null]) {
+      await expect(service.close(reviewId, reviewerToken, { verdict } as never)).rejects.toMatchObject({
+        kind: 'invalid', message: 'verdict must be approved, approved-commit or dismissed',
+      });
+    }
+    await expect(service.close(reviewId, reviewerToken, { verdict: 'approved', note: 'n'.repeat(4001) })).rejects.toMatchObject({
+      kind: 'invalid', message: 'Note must be at most 4000 characters',
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(data.get(reviewId)!.closure).toBeNull();
+    const closure = { by: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing', at: '2026-01-01T00:00:00.000Z' };
+    expect(await service.close(reviewId, reviewerToken, { verdict: 'approved-commit', note: '  Squash before pushing\n' }))
+      .toEqual({ closed: true, closure });
+    expect(data.get(reviewId)!.closure).toEqual(closure);
+  });
+
+  it.each(['approved', 'approved-commit', 'dismissed'] as const)('wakes a waiting agent with the verdict %s', async (verdict) => {
+    const { service, reviewId, reviewerToken, agentToken, sent } = await batchOfFour();
+    await service.submit(reviewId, agentToken, sent.batchId, { replies: [] });
+    const waiting = service.wait(reviewId, agentToken, new AbortController().signal);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await service.close(reviewId, reviewerToken, { verdict, note: '' });
+    await expect(waiting).resolves.toStrictEqual({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict, note: null });
+  });
+
+  it('keeps the first closure against a later one and refuses every write after it', async () => {
+    const { service, save, data, reviewId, reviewerToken, agentToken, comments: [one], sent } = await batchOfFour();
+    const submitted = await service.submit(reviewId, agentToken, sent.batchId, { replies: [{ commentId: one.id, text: 'Done', outcome: 'fixed' }], summary: 'Done.' });
+    const { closure } = await service.close(reviewId, reviewerToken, { verdict: 'approved', note: 'Thanks' });
+    save.mockClear();
+    expect(await service.close(reviewId, reviewerToken, { verdict: 'dismissed', note: 'No' })).toEqual({ closed: true, closure });
+    expect(save).not.toHaveBeenCalled();
+    expect(data.get(reviewId)!.closure).toEqual({ by: 'reviewer', verdict: 'approved', note: 'Thanks', at: '2026-01-01T00:00:00.000Z' });
+    for (const write of [
+      () => service.addComment(reviewId, reviewerToken, { scope: 'overall', text: 'Late' }),
+      () => service.changeComments(reviewId, reviewerToken, [one.id], { type: 'reopen' }),
+      () => service.setViewed(reviewId, reviewerToken, 'a.txt', 'hash'),
+      () => service.send(reviewId, reviewerToken, [one.id]),
+      () => service.setTarget(reviewId, reviewerToken, { mode: 'branch', base: 'main' }),
+    ]) {
+      await expect(write()).rejects.toMatchObject({ kind: 'conflict', message: 'Review is closed' });
+    }
+    expect(await service.submit(reviewId, agentToken, sent.batchId, { replies: [{ commentId: one.id, text: 'Done', outcome: 'fixed' }], summary: 'Done.' }))
+      .toEqual(submitted);
+    expect(save).not.toHaveBeenCalled();
+  });
+});

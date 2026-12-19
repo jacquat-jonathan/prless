@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
-  decodeTarget, isAgentJoin, isAgentReview, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentTarget, isAgentWait,
+  decodeTarget, isAgentClosure, isAgentJoin, isAgentReview, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentTarget, isAgentWait,
 } from '../src/contracts/http/agent-value';
 
 const status = {
@@ -125,4 +125,29 @@ it('accepts the outcome of an agent answer in a batched thread', () => {
   expect(isAgentWait(wait([{ author: 'agent', text: 'Done' }]))).toBe(true);
   expect(isAgentWait(wait([{ author: 'agent', text: 'Done', outcome: 'done' }]))).toBe(false);
   expect(isAgentWait(wait([{ author: 'agent', text: 'Done', outcome: null }]))).toBe(false);
+});
+
+it('accepts a closed wait only with who closed it, a known verdict or none, and a note or none', () => {
+  const closed = { kind: 'closed', reviewId: randomUUID(), closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash first' };
+  expect(isAgentWait(closed)).toBe(true);
+  expect(isAgentWait({ ...closed, closedBy: 'agent', verdict: null, note: null })).toBe(true);
+  for (const verdict of ['approved', 'dismissed', null]) expect(isAgentWait({ ...closed, verdict })).toBe(true);
+  for (const changed of [
+    { closedBy: 'someone' }, { closedBy: undefined }, { verdict: 'lgtm' }, { verdict: undefined }, { note: 1 }, { note: undefined },
+    { reviewId: 'review' },
+  ]) {
+    expect(isAgentWait({ ...closed, ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+});
+
+it('accepts a closure answer only with a valid closure', () => {
+  const closure = { by: 'reviewer', verdict: 'dismissed', note: null, at: '2026-01-01T00:00:00.000Z' };
+  expect(isAgentClosure({ closed: true, closure })).toBe(true);
+  expect(isAgentClosure({ closed: true, closure: { ...closure, by: 'agent', verdict: null, note: 'Stopping' } })).toBe(true);
+  for (const value of [
+    { closed: true }, { closed: false, closure }, { closed: true, closure: null }, { closed: true, closure: { ...closure, verdict: 'lgtm' } },
+    { closed: true, closure: { ...closure, at: 'yesterday' } }, 'closed', null,
+  ]) {
+    expect(isAgentClosure(value), JSON.stringify(value)).toBe(false);
+  }
 });

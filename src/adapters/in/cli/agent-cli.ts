@@ -1,13 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import type { AgentStatus, AgentSubmission, AgentSubmissionInput } from '../../../application/agent-review';
-import { describeTarget, isReplyOutcome, type AgentReplyInput } from '../../../domain/agent-review';
+import { describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
 import type { CompareTarget } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 type AgentWaitResult =
   | { kind: 'batch'; reviewId: string; batchId: string; revisionId: string; feedbackPath: string }
-  | { kind: 'closed'; reviewId: string }
+  | ClosedResult
   | { kind: 'superseded'; reviewId: string };
 
 /** Whether the browser opened, or why it was not opened. */

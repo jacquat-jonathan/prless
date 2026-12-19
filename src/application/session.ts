@@ -1,6 +1,6 @@
 import type { CommentStatusAction } from '../domain/comment';
 import type { Comment, FileDiff } from '../domain/types';
-import type { AgentReview } from '../domain/agent-review';
+import type { AgentReview, Closure, Verdict } from '../domain/agent-review';
 import { buildPrompt, commentsForPrompt, type PromptOptions } from '../domain/prompt';
 import type { Branches, DiffResponse, NewComment, Query, RepoInfo } from './review-model';
 import { startDraft, type Draft } from './draft';
@@ -11,7 +11,8 @@ export type { SessionClient } from './review-client';
 export type AgentPort = {
   inspect(): Promise<AgentReview>;
   send(ids: string[]): Promise<{ batchId: string; revisionId: string }>;
-  close(): Promise<{ closed: true }>;
+  /** Closes the review with the reviewer's verdict and an optional note to the agent. */
+  close(input: { verdict: Verdict; note?: string }): Promise<{ closed: true; closure: Closure }>;
   /** Changes the range the review compares; refused while a batch is out or once the review is closed. */
   setTarget(target: Query): Promise<{ target: Query }>;
 };
@@ -337,7 +338,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     refresh: load,
     sendToAgent: (ids?: string[]) =>
       agentAction(() => options.agent!.send(ids ?? commentsForPrompt(state.data?.comments ?? []).map((comment) => comment.id))),
-    closeAgentReview: () => agentAction(() => options.agent!.close()),
+    closeAgentReview: (verdict: Verdict, note?: string) =>
+      agentAction(() => options.agent!.close({ verdict, ...(note === undefined ? {} : { note }) })),
     /** Compares another range. In an agent review the review keeps the range, so the change goes through it. */
     changeTarget: async (target: Query): Promise<boolean> => {
       if (options.agent) return agentAction(() => options.agent!.setTarget(target));

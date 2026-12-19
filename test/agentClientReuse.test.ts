@@ -56,7 +56,7 @@ function reviewer(url: string) {
     token,
     inspect: () => call(`/api/agent/reviews/${reviewId}`),
     comment: (text: string) => call(`/api/repos/${repoId}/comments?review=${reviewId}`, { scope: 'overall', text }),
-    close: () => call(`/api/agent/reviews/${reviewId}/close`, {}),
+    close: () => call(`/api/agent/reviews/${reviewId}/close`, { verdict: 'dismissed' }),
   };
 }
 

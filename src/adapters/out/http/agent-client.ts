@@ -1,5 +1,5 @@
-import type { AgentReview } from '../../../contracts/http/agent-contract';
-import { isAgentClosed, isAgentPublication, isAgentReview, isAgentTarget } from '../../../contracts/http/agent-value';
+import type { AgentReview, Verdict } from '../../../contracts/http/agent-contract';
+import { isAgentClosure, isAgentPublication, isAgentReview, isAgentTarget } from '../../../contracts/http/agent-value';
 import type { NewComment, Query } from '../../../contracts/http/review-contract';
 import { isComment } from '../../../contracts/review-value';
 import { call } from './api';
@@ -48,7 +48,7 @@ export function createAgentClient(reviewId: string, token: string, base: Session
       throw error instanceof ReviewHttpError && error.status === 403 ? new ReviewHttpError(missingReviewerToken(reviewId), 403, error.code) : error;
     }),
     send: (ids: string[]) => request(`${root}/send`, isAgentPublication, 'POST', { ids }),
-    close: () => request(`${root}/close`, isAgentClosed, 'POST', {}),
+    close: (input: { verdict: Verdict; note?: string }) => request(`${root}/close`, isAgentClosure, 'POST', input),
     setTarget: (target: Query) => request(`${root}/target`, isAgentTarget, 'POST', target),
   };
 }

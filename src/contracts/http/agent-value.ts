@@ -82,8 +82,9 @@ export function isAgentPublication(value: unknown): value is { batchId: string; 
   return isRecord(value) && isAgentId(value.batchId) && isAgentId(value.revisionId);
 }
 
-export function isAgentClosed(value: unknown): value is { closed: true } {
-  return isRecord(value) && value.closed === true;
+/** The answer to closing a review: the closure it now has, which is an earlier one when it was already closed. */
+export function isAgentClosure(value: unknown): value is { closed: true; closure: Closure } {
+  return isRecord(value) && value.closed === true && isClosure(value.closure);
 }
 
 export function isAgentJoin(value: unknown): value is AgentJoin {
@@ -115,7 +116,11 @@ export function isAgentWait(value: unknown): value is AgentWait {
   if (!isRecord(value)) return false;
   if (value.kind === 'pending') return true;
   if (!isAgentId(value.reviewId)) return false;
-  if (value.kind === 'closed' || value.kind === 'superseded') return true;
+  if (value.kind === 'closed') {
+    return (value.closedBy === 'reviewer' || value.closedBy === 'agent') && (value.verdict === null || VERDICT_VALUES.includes(value.verdict))
+      && (value.note === null || typeof value.note === 'string');
+  }
+  if (value.kind === 'superseded') return true;
   const { batch } = value;
   return value.kind === 'batch' && isRecord(batch) && isAgentId(batch.id) && isAgentId(batch.revisionId)
     && Array.isArray(batch.comments) && batch.comments.every(comment => isComment(comment) && isThread((comment as { thread?: unknown }).thread));

@@ -21,9 +21,18 @@ function harness() {
     deleteComment: vi.fn(), changeCommentStatus: vi.fn(), setViewed: vi.fn(),
   };
   history.replaceState(null, '', '/?repo=repo&review=review#reviewer=secret');
-  api.inspect.mockResolvedValue(agent); api.send.mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }); api.close.mockResolvedValue({ closed: true }); api.setTarget.mockReset();
+  api.inspect.mockResolvedValue(agent); api.send.mockResolvedValue({ batchId: 'batch', revisionId: 'revision' }); api.close.mockResolvedValue({ closed: true, closure: { by: 'reviewer', verdict: 'approved', note: null, at: null } }); api.setTarget.mockReset();
   render(<App session={createSession(client, { agent: api, preferred: 'repo' })} />);
   return { client, agent };
+}
+/** Opens the close dialog from the toolbar, picks a verdict and confirms. */
+async function closeWith(verdict: string, note?: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+  fireEvent.click(await screen.findByLabelText(verdict));
+  if (note !== undefined) fireEvent.input(screen.getByLabelText('Note to the agent (optional)'), { target: { value: note } });
+  const dialog = screen.getByRole('dialog', { name: 'Close review' });
+  fireEvent.click([...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Close review')!);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 }
 it('keeps the capability in tab storage and sends only visible open comments', async () => {
   const { agent } = harness();
@@ -43,11 +52,11 @@ it('shows an error for a failed send, allows retry, and renders closed reviews r
   fireEvent.click(screen.getByRole('button', { name: 'Send to agent (1)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Send batch (1)' }));
   await screen.findByRole('alert'); expect(screen.getByRole('alert').textContent).toContain('Network failed');
-  api.inspect.mockResolvedValue({ ...agent, closed: true });
-  fireEvent.click(screen.getByText('Close review'));
-  await screen.findByRole('status', { name: /Agent review.*closed/ });
+  api.inspect.mockResolvedValue({ ...agent, closed: true, closure: { by: 'reviewer', verdict: 'dismissed', note: null, at: null } });
+  await closeWith('Close without approving');
+  await screen.findByRole('status', { name: 'Agent review · closed without approval' });
   expect((screen.getByRole('button', { name: 'General comment' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByText('Close review') as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Close review' }) as HTMLButtonElement).disabled).toBe(true);
   // The filters still work on a closed review, but files can no longer be marked as viewed.
   const showResolved = screen.getByLabelText('Show resolved') as HTMLInputElement;
   expect(showResolved.matches(':disabled')).toBe(false);
@@ -81,9 +90,9 @@ it('changes the compared range through the review and locks it while a batch is 
   }
   expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
 
-  api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' }, closed: true, closure: { by: 'reviewer', verdict: null, note: null, at: null } });
-  fireEvent.click(screen.getByText('Close review'));
-  await screen.findByRole('status', { name: /Agent review.*closed/ });
+  api.inspect.mockResolvedValue({ ...agent, target: { mode: 'branch', base: 'main' }, closed: true, closure: { by: 'reviewer', verdict: 'approved', note: null, at: null } });
+  await closeWith('Approve');
+  await screen.findByRole('status', { name: 'Agent review · approved' });
   expect(uncommitted().disabled).toBe(true);
   expect(uncommitted().title).toBe('This review is closed.');
 });
@@ -154,4 +163,39 @@ it('shows the rounds card with outcome badges once the agent answers', async () 
   expect(rounds.textContent).toContain('Renamed the helper.');
   expect(rounds.closest('main')?.firstElementChild).toBe(rounds);
   expect(screen.getByText('Fixed').className).toBe('badge outcome-fixed');
+});
+it('closes through the verdict dialog, warns about unsent comments, and passes the verdict and note', async () => {
+  const { agent } = harness();
+  await screen.findByText('Feedback');
+  fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+  expect(await screen.findByText('1 open comment was not sent.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.close).not.toHaveBeenCalled();
+  const closure = { by: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing', at: '2026-01-01T00:00:00.000Z' } as const;
+  api.inspect.mockResolvedValue({ ...agent, closed: true, closure });
+  await closeWith('Approve and ask the agent to commit', 'Squash before pushing');
+  await waitFor(() => expect(api.close).toHaveBeenCalledExactlyOnceWith({ verdict: 'approved-commit', note: 'Squash before pushing' }));
+  await screen.findByRole('status', { name: 'Agent review · approved, commit requested' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('You approved this review and asked the agent to commit.');
+  expect(note.textContent).toContain('Squash before pushing');
+});
+it.each([
+  [{ by: 'reviewer', verdict: 'approved' }, 'Agent review · approved', 'You approved this review.'],
+  [{ by: 'reviewer', verdict: 'dismissed' }, 'Agent review · closed without approval', 'You closed this review without approving.'],
+  [{ by: 'agent', verdict: null }, 'Agent review · closed by the agent', 'The agent closed this review.'],
+  [{ by: 'reviewer', verdict: null }, 'Agent review · closed', 'This review is closed.'],
+] as const)('labels a review closed as %o', async (part, label, heading) => {
+  const { agent } = harness();
+  api.inspect.mockResolvedValue({ ...agent, closed: true, closure: { ...part, note: null, at: null } });
+  await screen.findByRole('status', { name: label }, { timeout: 4000 });
+  expect(screen.getByRole('note').textContent).toBe(heading);
+});
+it('shows no closure note while the review is open', async () => {
+  harness();
+  await screen.findByText('Feedback');
+  expect(screen.queryByRole('note')).toBeNull();
+  expect(screen.getByRole('status', { name: 'No agent connected' })).toBeTruthy();
 });

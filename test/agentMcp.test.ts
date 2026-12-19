@@ -334,7 +334,7 @@ describe('agent MCP server', () => {
   it('writes progress notifications to the same stream as responses', async () => {
     const { client, wait } = makeClient();
     let release: () => void = () => undefined;
-    wait.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ kind: 'closed', reviewId: 'rev-1' }); }));
+    wait.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ kind: 'closed', reviewId: 'rev-1', closedBy: 'reviewer', verdict: 'approved', note: null }); }));
     vi.useFakeTimers();
     try {
       const input = new PassThrough();

@@ -183,9 +183,12 @@ export function closeReview(review: ReviewSession, closure: Closure): Closure {
   return review.closure;
 }
 
-/** What a waiting agent receives once the review is closed. */
-export function closedResult(review: ReviewSession): { kind: 'closed'; reviewId: string } {
-  return { kind: 'closed', reviewId: review.id };
+/** What a waiting agent receives once the review is closed: who closed it, the reviewer's verdict and the note. */
+export type ClosedResult = { kind: 'closed'; reviewId: string; closedBy: Closure['by']; verdict: Verdict | null; note: string | null };
+
+export function closedResult(review: ReviewSession): ClosedResult {
+  const { by, verdict, note } = review.closure!;
+  return { kind: 'closed', reviewId: review.id, closedBy: by, verdict, note };
 }
 
 /** A valid, normalized copy of a compare target: trimmed refs, no undefined keys, no base outside branch mode.

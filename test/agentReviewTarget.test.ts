@@ -85,7 +85,7 @@ describe('closeReview', () => {
     expect(closeReview(review, first)).toBe(first);
     expect(closeReview(review, { by: 'agent', verdict: null, note: 'later', at: '2026-01-02T00:00:00.000Z' })).toBe(first);
     expect(review.closure).toBe(first);
-    expect(closedResult(review)).toEqual({ kind: 'closed', reviewId: 'review' });
+    expect(closedResult(review)).toEqual({ kind: 'closed', reviewId: 'review', closedBy: 'reviewer', verdict: null, note: null });
   });
 });
 
@@ -201,7 +201,7 @@ describe('the compare target of a review', () => {
 
     await setup.service.submit(reviewId, agentToken, batchId, { replies: [] });
     expect(await setup.service.setTarget(reviewId, reviewerToken, layer)).toEqual({ target: layer });
-    await setup.service.close(reviewId, reviewerToken);
+    await setup.service.close(reviewId, reviewerToken, { verdict: 'approved' });
     await expect(setup.service.setTarget(reviewId, reviewerToken, branch)).rejects.toMatchObject({
       kind: 'conflict', message: 'Review is closed',
     });

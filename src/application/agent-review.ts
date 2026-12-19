@@ -1,8 +1,9 @@
 import {
-  activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, isReplyOutcome,
+  activeBatch, addReviewerDigest, AgentReviewError, changeThread, checkTarget, closedResult, closeReview, hasCredential, headMoved, isReplyOutcome, isVerdict,
   optionalText, publicReview, publishBatch, publishSubmission,
   requireOpen, sameTarget, sortedReplies, summarizeReview,
-  type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type Commits, type ReviewSession, type Revision,
+  type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type ClosedResult, type Closure, type Commits, type ReviewSession, type Revision,
+  type Verdict,
 } from '../domain/agent-review';
 import { currentViewed } from '../domain/viewed';
 import { createComment, threadBefore, type CommentCommand, type CommentInput } from '../domain/comment';
@@ -10,7 +11,7 @@ import type { Comment, CompareTarget, FileDiff } from '../domain/types';
 
 export type AgentWait =
   | { kind: 'batch'; reviewId: string; batch: AgentFeedback }
-  | { kind: 'closed'; reviewId: string }
+  | ClosedResult
   /** A newer wait on the same review took over; this one delivered nothing. */
   | { kind: 'superseded'; reviewId: string }
   | { kind: 'pending' };
@@ -280,15 +281,18 @@ export function createAgentReviews(dependencies: Dependencies) {
         };
       });
     },
-    close(id: string, token: string) {
+    /** The reviewer closes the review with a verdict and an optional note; a review already closed keeps its closure. */
+    close(id: string, token: string, input: { verdict: Verdict; note?: string }): Promise<{ closed: true; closure: Closure }> {
       return serialize(id, async () => {
         const review = await load(id, 'reviewer', token);
+        if (!isVerdict(input.verdict)) throw new AgentReviewError('invalid', 'verdict must be approved, approved-commit or dismissed');
+        const note = optionalText(input.note, 'Note');
         if (!review.closure) {
-          closeReview(review, { by: 'reviewer', verdict: null, note: null, at: now() });
+          closeReview(review, { by: 'reviewer', verdict: input.verdict, note, at: now() });
           await storage.save(review);
         }
         waiting.get(id)?.wake();
-        return { closed: true as const };
+        return { closed: true, closure: review.closure! };
       });
     },
   };

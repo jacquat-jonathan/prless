@@ -150,9 +150,9 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(JSON.parse((await run('submit', reviewId, '--batch', nextBatch.batchId, '--replies', repliesFile)).stdout))
       .toMatchObject({ kind: 'submitted', reviewId, batchId: nextBatch.batchId });
     const lastWait = start('wait', reviewId);
-    await http(`${protocol}/close`, {});
+    await http(`${protocol}/close`, { verdict: 'dismissed' });
     expect((await lastWait.exited)[0]).toBe(0);
-    expect(JSON.parse(lastWait.output.stdout)).toEqual({ kind: 'closed', reviewId });
+    expect(JSON.parse(lastWait.output.stdout)).toEqual({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'dismissed', note: null });
     expect((await fetch(url.origin)).ok).toBe(true);
   } finally {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');

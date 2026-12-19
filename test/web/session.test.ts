@@ -410,8 +410,29 @@ describe('review session', () => {
     await Promise.resolve();
     expect(session.getState().agent?.activeBatchId).toBe('batch');
     session.dispose();
-    await session.closeAgentReview();
+    await session.closeAgentReview('approved');
     expect(agent.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the review with the verdict and the note', async () => {
+    const { client } = setup();
+    const review = { id: 'review', repoId: 'a', closed: false, closure: null, target: { mode: 'uncommitted' as const }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+    const closure = { by: 'reviewer' as const, verdict: 'dismissed' as const, note: 'Not this way', at: '2026-01-01T00:00:00.000Z' };
+    const agent = {
+      inspect: vi.fn().mockResolvedValue(review), send: vi.fn(), setTarget: vi.fn(),
+      close: vi.fn().mockResolvedValue({ closed: true, closure }),
+    };
+    const session = createSession(client, { agent, preferred: 'a' });
+    await session.initialize();
+    agent.inspect.mockResolvedValue({ ...review, closed: true, closure });
+    expect(await session.closeAgentReview('dismissed', 'Not this way')).toBe(true);
+    expect(agent.close).toHaveBeenCalledExactlyOnceWith({ verdict: 'dismissed', note: 'Not this way' });
+    expect(session.getState().agent?.closure).toEqual(closure);
+    agent.close.mockRejectedValueOnce(new Error('verdict must be approved, approved-commit or dismissed'));
+    expect(await session.closeAgentReview('approved')).toBe(false);
+    expect(agent.close).toHaveBeenLastCalledWith({ verdict: 'approved' });
+    expect(session.getState().agentError).toBe('verdict must be approved, approved-commit or dismissed');
+    session.dispose();
   });
 
   it('does not inspect or reload after a send finishes following disposal', async () => {

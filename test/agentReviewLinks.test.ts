@@ -145,7 +145,7 @@ describe('reviewer links from the agent', () => {
     const setup = harness();
     const service = setup.create();
     const { reviewId, agentToken, reviewerToken } = await service.join('repo', '/repo');
-    await service.close(reviewId, reviewerToken);
+    await service.close(reviewId, reviewerToken, { verdict: 'approved' });
     setup.save.mockClear();
     const { reviewerToken: minted } = await service.issueReviewerLink(reviewId, agentToken);
     expect(setup.save).toHaveBeenCalledOnce();
@@ -180,7 +180,7 @@ describe('review status for the agent', () => {
     expect(await service.status(reviewId, agentToken)).toEqual(sent);
     expect(await service.wait(reviewId, agentToken, new AbortController().signal)).toMatchObject({ kind: 'batch' });
     expect(await service.status(reviewId, agentToken)).toEqual({ ...sent, batchDelivered: true });
-    await service.close(reviewId, reviewerToken);
+    await service.close(reviewId, reviewerToken, { verdict: 'approved' });
     expect(await service.status(reviewId, agentToken)).toMatchObject({ closed: true });
   });
 

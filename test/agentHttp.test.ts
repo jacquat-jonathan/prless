@@ -117,9 +117,25 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
       await expect(createAgentCommand(client).parseAsync([
         'submit', reviewId, '--batch', publication.batchId, '--replies', replyFile,
       ], { from: 'user' })).rejects.toThrow('Each reply must provide');
-      await request(`${protocol}/close`, 200, {});
+      for (const [body, error] of [
+        [{}, 'verdict must be approved, approved-commit or dismissed'],
+        [{ verdict: 'lgtm' }, 'verdict must be approved, approved-commit or dismissed'],
+        [{ verdict: 'approved', note: 7 }, 'note must be a string'],
+        [{ verdict: 'approved', note: 'n'.repeat(4001) }, 'Note must be at most 4000 characters'],
+      ] as const) {
+        expect(await request(`${protocol}/close`, 400, body)).toEqual({ code: 'agent_review_invalid', error });
+      }
+      await request(`${protocol}/close`, 403, { verdict: 'approved' }, agentToken);
+      expect(await request(`${protocol}/close`, 200, { verdict: 'approved-commit', note: 'Squash before pushing' })).toEqual({
+        closed: true, closure: { by: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing', at: expect.any(String) },
+      });
+      expect(await request(`${protocol}/wait`, 200, {}, agentToken)).toEqual({
+        kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing',
+      });
       await createAgentCommand(client).parseAsync(['wait', reviewId], { from: 'user' });
-      expect(JSON.parse(stdout.mock.calls.at(-1)?.[0])).toEqual({ kind: 'closed', reviewId });
+      expect(JSON.parse(stdout.mock.calls.at(-1)?.[0])).toEqual({
+        kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing',
+      });
     } finally {
       stdout.mockRestore();
       stderr.mockRestore();

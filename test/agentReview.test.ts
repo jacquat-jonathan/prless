@@ -142,7 +142,7 @@ it('rejects cross-review credentials and replies, then closes a resumed wait', a
   await expect(service.submit(a.reviewId, a.agentToken, first.batchId, { replies: [
     { commentId: thread.id, text: 'one' }, { commentId: thread.id, text: 'two' },
   ] })).rejects.toMatchObject({ kind: 'invalid' });
-  await expect(service.close(a.reviewId, a.agentToken)).rejects.toMatchObject({ kind: 'forbidden' });
+  await expect(service.close(a.reviewId, a.agentToken, { verdict: 'approved' })).rejects.toMatchObject({ kind: 'forbidden' });
   await service.submit(a.reviewId, a.agentToken, first.batchId, { replies: [] });
   expect((await service.snapshot(a.reviewId, a.reviewerToken)).comments).toEqual([{ ...thread, status: 'sent' }]);
   expect((await service.inspect(b.reviewId, b.reviewerToken)).activeBatchId).toBe(second.batchId);
@@ -150,14 +150,14 @@ it('rejects cross-review credentials and replies, then closes a resumed wait', a
   const baseline = setup.load.mock.calls.length;
   const waiting = service.wait(a.reviewId, a.agentToken, new AbortController().signal);
   await vi.waitFor(() => expect(setup.load.mock.calls.length).toBeGreaterThan(baseline + 1));
-  expect(await service.close(a.reviewId, a.reviewerToken)).toEqual({ closed: true });
-  await expect(waiting).resolves.toEqual({ kind: 'closed', reviewId: a.reviewId });
-  const closure = { by: 'reviewer', verdict: null, note: null, at: '2026-01-01T00:00:00.000Z' };
+  const closure = { by: 'reviewer', verdict: 'approved', note: null, at: '2026-01-01T00:00:00.000Z' };
+  expect(await service.close(a.reviewId, a.reviewerToken, { verdict: 'approved' })).toEqual({ closed: true, closure });
+  await expect(waiting).resolves.toEqual({ kind: 'closed', reviewId: a.reviewId, closedBy: 'reviewer', verdict: 'approved', note: null });
   expect(setup.data.get(a.reviewId)?.closure).toEqual(closure);
   expect(await service.inspect(a.reviewId, a.reviewerToken)).toMatchObject({ closed: true, closure });
   expect(await service.status(a.reviewId, a.agentToken)).toMatchObject({ closed: true });
   setup.save.mockClear();
-  expect(await service.close(a.reviewId, a.reviewerToken)).toEqual({ closed: true });
+  expect(await service.close(a.reviewId, a.reviewerToken, { verdict: 'dismissed', note: 'Later' })).toEqual({ closed: true, closure });
   expect(setup.save).not.toHaveBeenCalled();
   expect(setup.data.get(a.reviewId)?.closure).toEqual(closure);
   await expect(service.addComment(a.reviewId, a.reviewerToken, { scope: 'overall', text: 'late' }))
@@ -266,7 +266,7 @@ it('leaves the batch unpublished when any selection is invalid', async () => {
   const batch = await service.send(reviewId, reviewerToken, [open.id]);
   await expect(service.submit(reviewId, agentToken, batch.batchId, { replies: [{ commentId: open.id, text: '  ' }] }))
     .rejects.toMatchObject({ kind: 'invalid', message: 'Replies must be nonempty and refer to distinct threads in the batch' });
-  await service.close(reviewId, reviewerToken);
+  await service.close(reviewId, reviewerToken, { verdict: 'dismissed' });
   await expect(service.send(reviewId, reviewerToken, [open.id])).rejects.toMatchObject({
     kind: 'conflict', message: 'Review is closed',
   });
@@ -527,9 +527,9 @@ it('detaches the abort listener while the pending delivery is still reading stor
 
   const replacement = new AbortController();
   const next = service.wait(reviewId, agentToken, replacement.signal);
-  const closed = await service.close(reviewId, reviewerToken);
-  await expect(next).resolves.toEqual({ kind: 'closed', reviewId });
-  expect(closed).toEqual({ closed: true });
+  const closed = await service.close(reviewId, reviewerToken, { verdict: 'approved-commit', note: ' Squash first ' });
+  await expect(next).resolves.toEqual({ kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash first' });
+  expect(closed).toEqual({ closed: true, closure: { by: 'reviewer', verdict: 'approved-commit', note: 'Squash first', at: '2026-01-01T00:00:00.000Z' } });
   expect(getEventListeners(replacement.signal, 'abort')).toHaveLength(0);
 });
 
