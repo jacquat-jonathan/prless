@@ -109,6 +109,7 @@ async function waitWithin(client: McpAgentClient, reviewId: string, seconds: num
 
 export function createMcpHandler(
   client: McpAgentClient,
+  version: string,
   readFeedback: (path: string) => Promise<string> = (p) => readFile(p, 'utf8'),
 ) {
   return async function handleMessage(msg: JsonRpcRequest, signal: AbortSignal): Promise<Record<string, unknown> | null> {
@@ -123,7 +124,7 @@ export function createMcpHandler(
       return ok({
         protocolVersion: typeof requested === 'string' && PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: 'prless', version: '0.1.0' },
+        serverInfo: { name: 'prless', version },
       });
     }
     if (msg.method === 'notifications/initialized') return null;
@@ -177,9 +178,10 @@ export function createMcpHandler(
 
 export async function runMcpServer(
   client: McpAgentClient,
+  version: string,
   io: { input: Readable; output: Writable } = { input: process.stdin, output: process.stdout },
 ): Promise<void> {
-  const handle = createMcpHandler(client);
+  const handle = createMcpHandler(client, version);
   const rl = createInterface({ input: io.input, crlfDelay: Infinity });
   const write = (obj: Record<string, unknown>) => {
     io.output.write(`${JSON.stringify(obj)}\n`);
