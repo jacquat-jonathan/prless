@@ -78,7 +78,7 @@ export function createAgentReviews(dependencies: Dependencies) {
     });
   }
 
-  function revision(snapshot: Capture, target: CompareTarget, tree: string | null = null): Revision {
+  function revision(snapshot: Capture, target: CompareTarget, tree: string | null): Revision {
     return {
       id: newId(), branch: snapshot.branch, patch: snapshot.patch, target, commits: snapshot.commits, capturedAt: now(),
       ...(tree === null ? {} : { tree }),
@@ -139,7 +139,7 @@ export function createAgentReviews(dependencies: Dependencies) {
       const target = checkTarget(requested);
       const agentToken = issueToken();
       const reviewerToken = issueToken();
-      const initial = revision(await capture(repoPath, target), target);
+      const initial = revision(await capture(repoPath, target), target, null);
       const review: ReviewSession = {
         id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigests: [digest(reviewerToken)],
         closure: null, target, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
