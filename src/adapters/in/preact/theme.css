@@ -276,8 +276,8 @@ button.quiet:hover { color: var(--text); border-color: var(--border); }
 .box-notice { font-size: 14px; margin-bottom: 8px; padding: 6px 10px; border-radius: 6px; background: var(--del-bg); border: 1px solid var(--del-gutter); }
 .box-hint { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
 .comment-box { scroll-margin-top: calc(var(--topbar-h) + 80px); scroll-margin-bottom: 24px; } /* clear the top bar and the file header */
-.comment-box textarea { display: block; width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; resize: vertical; }
-.comment-box textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+.comment-box textarea, .close-note textarea { display: block; width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; resize: vertical; }
+.comment-box textarea:focus, .close-note textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
 .comment-box .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .comment .comment-box { margin-top: 12px; }
 .orphan-title { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
@@ -331,7 +331,6 @@ kbd { display: inline-block; min-width: 22px; padding: 1px 6px; font: 600 13px/1
 .verdict label { display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
 .verdict .setting-hint { padding-left: 24px; }
 .close-note { display: flex; flex-direction: column; gap: 4px; }
-.close-note textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .close-warning { margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--comment-bg); border: 1px solid var(--comment-border); font-size: 13px; }
 .setting select { font: inherit; font-size: 14px; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
 .setting.stacked { flex-direction: column; align-items: stretch; gap: 6px; }

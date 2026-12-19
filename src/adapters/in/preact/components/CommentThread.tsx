@@ -21,7 +21,7 @@ export function commentPlace(c: Comment): string {
 const OUTCOME_LABELS: Record<ReplyOutcome, string> = { fixed: 'Fixed', 'wont-fix': "Won't fix", question: 'Question' };
 /** An answered thread's badge, from the outcome of its latest agent answer; a plain answer stays "answered". */
 const ANSWERED_BADGES: Record<ReplyOutcome, { class: string; label: string }> = {
-  fixed: { class: 'badge', label: 'fixed' },
+  fixed: { class: 'badge outcome-fixed', label: 'fixed' },
   'wont-fix': { class: 'badge warn', label: "won't fix" },
   question: { class: 'badge attention', label: 'needs your reply' },
 };
