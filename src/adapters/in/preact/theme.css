@@ -55,7 +55,7 @@ button.icon-button:hover { color: var(--text); }
 .search-field kbd { font-size: 11px; min-width: 0; padding: 0 5px; }
 button.with-count { display: inline-flex; align-items: center; gap: 6px; }
 .with-count .count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: rgb(255 255 255 / 0.25); font-size: 12px; font-weight: 600; text-align: center; }
-.help-text { margin: 0 0 8px; color: var(--text); line-height: 1.5; }
+.help-text { margin: 0 0 8px; color: var(--text); line-height: 1.5; overflow-wrap: anywhere; }
 .add-repo { display: flex; gap: 8px; }
 .add-repo input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 @media (max-width: 1280px) { .search-field { min-width: 0; } .search-field .search-label { display: none; } }
@@ -224,11 +224,14 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .comment .agent-reply .agent-label { color: var(--accent); }
 .comment .agent-reply .text { font-weight: 400; }
 .thread .reply-item { margin-top: 10px; margin-left: 14px; padding-left: 12px; border-left: 2px solid var(--border); }
-.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md { overflow-wrap: anywhere; } /* a long word or link in agent or reviewer text wraps instead of widening the page */
+.md > :first-child, .md blockquote > :first-child { margin-top: 0; } .md > :last-child, .md blockquote > :last-child { margin-bottom: 0; }
+.md h4, .md h5, .md h6 { margin: 8px 0 4px; font-size: 1em; font-weight: 600; line-height: inherit; } /* a heading in a comment is a stronger line, not a title */
+.md blockquote { margin: 0 0 6px; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
 .md p { margin: 0 0 6px; white-space: pre-wrap; }
 .md ul, .md ol { margin: 0 0 6px; padding-left: 22px; }
 .md code { font-family: var(--code-font); font-size: 0.88em; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--text) 10%, transparent); }
-.md pre { margin: 0 0 6px; padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); overflow-x: auto; }
+.md pre { margin: 0 0 6px; padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); overflow-x: auto; overflow-wrap: normal; }
 .md pre code { padding: 0; background: none; font-size: 0.9em; }
 .md a { color: var(--accent); }
 .badge.warn { border-color: var(--comment-border); color: var(--comment-border); }
@@ -258,9 +261,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .banner.invite { background: var(--panel); border-color: var(--accent); }
 .banner.invite h2 { margin: 0 0 6px; font-size: 1em; }
 .banner.invite p { margin: 0 0 8px; }
-.invite-message { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap; word-break: break-all; font-family: var(--code-font); }
+.invite-message { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--code-font); } /* words wrap at spaces; only the long code breaks anywhere */
 .invite-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.invite-error { background: var(--del-bg); border: 1px solid var(--del-gutter); border-radius: 6px; padding: 8px 10px; margin: 8px 0 0; }
+.invite-actions .spacer { flex: 1; }
+.invite-error { overflow-wrap: anywhere; background: var(--del-bg); border: 1px solid var(--del-gutter); border-radius: 6px; padding: 8px 10px; margin: 8px 0 0; }
 .setting-notify { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: 12px; color: var(--muted); text-align: right; }
 .row, .half { position: relative; }
 .line-add { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); z-index: 1; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; font: 600 16px/22px var(--code-font); text-align: center; opacity: 0; } /* z-index stays below the sticky file header (5) */
