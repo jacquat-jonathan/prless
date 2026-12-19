@@ -9,6 +9,9 @@ description: Launch, open, or join a local prless review session to review uncom
 
 ## Joining an Agent Review Session (default when user asks to "join" or review interactively)
 
+### Joining a review the user started (an invitation)
+If the user gives you an invitation (text with `--invite <review-id>.<code>` or "invitation <review-id>.<code>"), join that review instead of starting one: `start_review({ path: "<repo-path>", invite: "<invitation>" })` or `prless --agent join <repo-path> --invite <invitation>` (without `--wait`, then wait in the background as in Option B). Do not pass `new`, `base` or `head`. Run it in the checkout the user is reviewing. The review already holds the user's comments; they arrive when the user clicks Send to agent (`activeBatchId` set means they already did). An invitation works once: if joining says it is used, call `list_reviews` and resume the open review.
+
 ### Option A — MCP tools (preferred when `prless` MCP is configured)
 1. Call `start_review({ path: "<repo-path>" })`. It reuses the checkout's open review if there is one (`reused: true`) and opens it in the user's browser. Follow its `next` hint:
    - `browser.status` is `"opened"`: tell the user the review is open in their browser and give the `reviewId`.

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -71,7 +71,7 @@ it('reuses the open review of a checkout, minting and opening a fresh link while
   const first = await agent.join(repo.dir);
   await rememberDaemon();
   expect(first).toEqual({
-    reviewId: expect.any(String), url: expect.any(String), reused: false, activeBatchId: null, browser: { status: 'opened' },
+    reviewId: expect.any(String), url: expect.any(String), reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' },
     target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
   expect(openBrowser).toHaveBeenCalledExactlyOnceWith(first.url);
@@ -83,7 +83,7 @@ it('reuses the open review of a checkout, minting and opening a fresh link while
 
   const second = await agent.join(repo.dir);
   expect(second).toEqual({
-    reviewId: first.reviewId, url: expect.any(String), reused: true, activeBatchId: null, browser: { status: 'opened' },
+    reviewId: first.reviewId, url: expect.any(String), reused: true, invited: false, activeBatchId: null, browser: { status: 'opened' },
     target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
   expect(second.url).not.toBe(first.url);
@@ -104,7 +104,7 @@ it('does not mint a link or open the browser when a reviewer tab is connected', 
   const digests = await storedDigests(first.reviewId);
   openBrowser.mockClear();
   expect(await agent.join(repo.dir)).toEqual({
-    reviewId: first.reviewId, url: null, reused: true, activeBatchId: null,
+    reviewId: first.reviewId, url: null, reused: true, invited: false, activeBatchId: null,
     browser: { status: 'skipped', reason: 'reviewer-connected' },
     target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
@@ -319,4 +319,76 @@ it('starts a branch review, and on reuse reports the review target and whether i
   expect(fresh.reviewId).not.toBe(first.reviewId);
   await expect(agent.join(repo.dir, { open: false, forceNew: true, target: { mode: 'branch', base: '-x' } }))
     .rejects.toThrow('base must not start with "-"');
+});
+
+/** What the classic page does on Invite agent, against the daemon the client started. */
+async function invite(repoDir: string, query = '') {
+  const { port } = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { port: number };
+  const origin = `http://127.0.0.1:${port}`;
+  const post = async (path: string, body: unknown) => (await fetch(origin + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })).json() as Promise<Record<string, string>>;
+  const { id } = await post('/api/repos', { path: repoDir });
+  await post(`/api/repos/${id}/comments${query}`, { scope: 'overall', text: 'Carried over' });
+  const invited = await post(`/api/repos/${id}/agent-review${query}`, {}) as { reviewId: string; repoId: string; reviewerToken: string; invitation: string };
+  const page = (path: string) => fetch(origin + path, { headers: { authorization: `Bearer ${invited.reviewerToken}` } });
+  return { ...invited, origin, inspect: () => page(`/api/agent/reviews/${invited.reviewId}`) };
+}
+
+it('joins a review the page started by its invitation, without a new link while the page is connected', async () => {
+  const repo = await changedRepo();
+  const agent = client();
+  await agent.join(repo.dir, { open: false, forceNew: true }).then(async joined => (await reviewer(joined.url!).close()).status);
+  await rememberDaemon();
+  const page = await invite(repo.dir);
+  expect((await page.inspect()).status).toBe(200);
+  const digests = await storedDigests(page.reviewId);
+  openBrowser.mockClear();
+  const joined = await agent.join(repo.dir, { invite: ` ${page.invitation}\n` });
+  expect(joined).toEqual({
+    reviewId: page.reviewId, url: null, reused: true, invited: true, activeBatchId: null,
+    browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+  });
+  expect(openBrowser).not.toHaveBeenCalled();
+  expect(await storedDigests(page.reviewId)).toBe(digests);
+  const file = join(dataDir, 'agent-bindings', `${page.reviewId}.json`);
+  expect((await stat(file)).mode & 0o777).toBe(0o600);
+  const binding = JSON.parse(await readFile(file, 'utf8')) as Record<string, string>;
+  expect(binding).toEqual({
+    reviewId: page.reviewId, agentToken: expect.stringMatching(/^[\w-]{43}$/), repoId: page.repoId,
+    repoPath: await realpath(repo.dir), createdAt: expect.any(String),
+  });
+  expect(await readFile(file, 'utf8')).not.toContain(page.invitation.split('.')[1]);
+  expect(await (await page.inspect()).json()).toMatchObject({ awaitingAgent: false });
+
+  // Run again, the agent finds its binding and claims nothing; plain joins and list find the review too.
+  expect(await agent.join(repo.dir, { invite: page.invitation })).toMatchObject({ reviewId: page.reviewId, invited: true, url: null });
+  expect(await agent.join(repo.dir, { open: false })).toMatchObject({ reviewId: page.reviewId, reused: true, invited: false });
+  expect((await agent.list({ path: repo.dir })).map(status => status.reviewId)).toEqual([page.reviewId]);
+});
+
+it('mints and opens a link for an invited review when no page is connected, and reports a batch already sent', async () => {
+  const repo = await changedRepo();
+  const agent = client();
+  await agent.join(repo.dir, { open: false, forceNew: true }).then(async joined => (await reviewer(joined.url!).close()).status);
+  await rememberDaemon();
+  const page = await invite(repo.dir, '?mode=uncommitted');
+  openBrowser.mockClear();
+  const joined = await agent.join(repo.dir, { invite: page.invitation });
+  expect(joined).toMatchObject({ reviewId: page.reviewId, reused: true, invited: true, browser: { status: 'opened' }, activeBatchId: null });
+  expect(openBrowser).toHaveBeenCalledExactlyOnceWith(joined.url);
+  expect(new URL(joined.url!).searchParams.get('review')).toBe(page.reviewId);
+  expect(await agent.join(repo.dir, { invite: page.invitation, open: false })).toMatchObject({
+    browser: { status: 'skipped', reason: 'disabled' },
+  });
+
+  // A second agent with its own bindings cannot claim it again.
+  const otherData = await mkdtemp(join(tmpdir(), 'prless-agent-other-'));
+  try {
+    await writeFile(join(otherData, 'server.json'), await readFile(join(dataDir, 'server.json')));
+    await expect(createAgentClient(otherData, { checkoutRoot, openBrowser }).join(repo.dir, { invite: page.invitation }))
+      .rejects.toThrow(/^Invalid or used invitation\. /);
+  } finally {
+    await rm(otherData, { recursive: true, force: true });
+  }
 });

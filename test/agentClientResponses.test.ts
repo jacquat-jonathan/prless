@@ -44,7 +44,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
     expect(await readdir(directory)).toEqual(['server.json']);
     result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', ...joinTarget };
     await expect(client.join('/repo')).resolves.toEqual({
-      reviewId: id, url: `${origin}/?review=${id}`, reused: false, activeBatchId: null, browser: { status: 'opened' },
+      reviewId: id, url: `${origin}/?review=${id}`, reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' },
       target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
     });
 
@@ -181,6 +181,58 @@ it('closes from the agent side and reports the closure as a closed result', asyn
     answer = { closed: true, closure: { by: 'agent', verdict: 'approved', note: null, at: null } };
     await expect(client.close(id)).rejects.toThrow('invalid agent response');
     await expect(client.close('invalid')).rejects.toThrow('Invalid review ID');
+  } finally {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('refuses a malformed invitation, or one with a new review or a range, before any request, and explains a refused claim', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reviewer-agent-invite-response-'));
+  const reviewId = randomUUID();
+  const invitation = `${reviewId}.${'c'.repeat(43)}`;
+  const requests: string[] = [];
+  let answer: { status: number; body: unknown } = { status: 404, body: { error: 'Unknown agent route', code: 'agent_review_missing' } };
+  const server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url}`);
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/api/agent/health') return response.end(JSON.stringify({ protocol: 3, pid: process.pid }));
+    response.writeHead(answer.status);
+    response.end(JSON.stringify(answer.body));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await writeFile(join(directory, 'server.json'), JSON.stringify({ port, pid: process.pid }));
+    const client = createAgentClient(directory, deps);
+    for (const bad of [reviewId, `${reviewId}.short`, `review.${'c'.repeat(43)}`, '']) {
+      await expect(client.join('/repo', { invite: bad })).rejects.toThrow('Invalid invitation: copy it again from the review page');
+    }
+    for (const options of [{ forceNew: true }, { target: { mode: 'uncommitted' as const } }]) {
+      await expect(client.join('/repo', { invite: invitation, ...options }))
+        .rejects.toThrow('An invitation joins the review as it is: it takes no new review, base or head');
+    }
+    expect(requests).toEqual([]);
+
+    await expect(client.join('/repo', { invite: invitation })).rejects.toThrow(
+      'Unknown review on this prless server: run the command as the same user, with the same PRLESS_DATA_DIR as the review page',
+    );
+    expect(requests).toEqual(['GET /api/agent/health', `POST /api/agent/reviews/${reviewId}/claim`]);
+    answer = { status: 403, body: { error: 'Invalid or used invitation', code: 'agent_review_forbidden' } };
+    const refused = client.join('/repo', { invite: invitation });
+    await expect(refused).rejects.toThrow(/^Invalid or used invitation\. An invitation works once, on the prless server of the review page: run the command as the same user, with the same PRLESS_DATA_DIR, or ask the reviewer for a new one\.$/);
+    answer = { status: 409, body: { error: 'This invitation is for /other; run the command in that checkout', code: 'agent_review_conflict' } };
+    await expect(client.join('/repo', { invite: invitation })).rejects.toThrow('This invitation is for /other; run the command in that checkout');
+    answer = {
+      status: 200,
+      body: { reviewId: randomUUID(), agentToken: 'a'.repeat(43), repoId: 'repo', repoPath: '/repo', target: { mode: 'uncommitted' }, branch: 'main' },
+    };
+    await expect(client.join('/repo', { invite: invitation })).rejects.toThrow('Reviewer server returned a different review');
+    answer = { status: 200, body: { reviewId } };
+    await expect(client.join('/repo', { invite: invitation })).rejects.toThrow('invalid agent response');
+    expect(await readdir(directory)).toEqual(['server.json']);
   } finally {
     const closed = new Promise<void>(resolve => server.close(() => resolve()));
     server.closeAllConnections();

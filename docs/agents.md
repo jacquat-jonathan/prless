@@ -17,7 +17,7 @@ When connected via `prless mcp`, the agent gets six tools. Each returns its resu
 
 | Tool | Purpose |
 |---|---|
-| `start_review({ path?, new?, openBrowser?, base?, head? })` | Joins the open review of the Git checkout at `path` (default `"."`), or starts one, and opens it in your browser. Without `base` the review compares uncommitted changes; with `base` it compares the branch (or `head`) with that base (see [Reviewing a branch or a stack](#reviewing-a-branch-or-a-stack)). Returns `{ reviewId, reused, url, browser, activeBatchId, target, next }`. `reused` is `true` when an open review of the same checkout was found; `new: true` always starts a new one. `url` is `null` when the review is already open in a connected browser tab (see below). `browser` is `{ status: "opened" }`, `{ status: "skipped", reason }` or `{ status: "failed", reason }`. `activeBatchId` names a batch that is already waiting. `next` is a short hint for the agent. `openBrowser: false` only returns the URL. |
+| `start_review({ path?, new?, openBrowser?, base?, head?, invite? })` | Joins the open review of the Git checkout at `path` (default `"."`), or starts one, and opens it in your browser. Without `base` the review compares uncommitted changes; with `base` it compares the branch (or `head`) with that base (see [Reviewing a branch or a stack](#reviewing-a-branch-or-a-stack)). With `invite`, it joins the review you started in the page instead (see [Inviting an agent from the page](#inviting-an-agent-from-the-page)); `invite` takes no `new`, `base` or `head`. Returns `{ reviewId, reused, invited, url, browser, activeBatchId, target, next }`. `reused` is `true` when an open review of the same checkout was found; `new: true` always starts a new one. `invited` is `true` when the agent joined with an invitation. `url` is `null` when the review is already open in a connected browser tab (see below). `browser` is `{ status: "opened" }`, `{ status: "skipped", reason }` or `{ status: "failed", reason }`. `activeBatchId` names a batch that is already waiting. `next` is a short hint for the agent. `openBrowser: false` only returns the URL. |
 | `list_reviews({ path?, all? })` | Lists the open reviews of the checkout at `path` (default `"."`), newest first, as `{ reviews }`. With `all: true` it lists every review this agent joined, in any checkout, closed ones included. Each review is `{ reviewId, repoId, repoPath, branch, createdAt, updatedAt, closed, target, activeBatchId, batchDelivered, rounds, openComments, reviewerConnected }`. |
 | `open_review({ reviewId, openBrowser? })` | Mints a fresh reviewer link for a review and opens it, for a tab that was closed or lost. Returns `{ reviewId, url, browser }`. |
 | `wait_for_feedback({ reviewId, timeoutSeconds? })` | Waits until you click **Send to agent** or close the review. Returns `{ kind: "batch", reviewId, batchId, revisionId, feedback }`, where `feedback` is the batch with its `comments` inline, or `{ kind: "closed", reviewId, closedBy, verdict, note, hint }` (see [Closing a review](#closing-a-review)). After `timeoutSeconds` it returns `{ kind: "pending", reviewId, hint }`, and the agent calls it again. If another wait on the same review starts, the earlier one returns `{ kind: "superseded", reviewId, hint }` without feedback, and the agent stops that wait. |
@@ -31,6 +31,30 @@ The agent token that authorizes these calls stays in a private file in the prles
 A second `start_review` (or `prless --agent join`) on the same checkout returns its open review instead of a new one, so an agent that lost its context does not leave you with two tabs. "Same checkout" means the repository top level with symlinks resolved: a subdirectory joins the review of its top level, and two Git worktrees are two checkouts. A closed review is never reused; among several open ones the most recently updated wins.
 
 When a reused review has no reviewer tab connected, the agent gets a fresh link and the browser opens it. When a tab asked for the review in the last 90 seconds, no new link is minted and nothing opens: `url` is `null` and the review is already in your browser. If you closed that tab, ask the agent to call `open_review` (or run `prless --agent open <review-id>`). Each review keeps its ten newest reviewer links; an older tab then shows how to get a fresh one.
+
+### Inviting an agent from the page
+
+Already reviewing in the classic page (`prless <path>`)? **Invite agent**, next to **Copy as prompt**, starts an agent review of the same checkout and the same range (uncommitted changes, or the branch against its base) and takes the tab there. While an agent holds an open review of the checkout, the invite is refused: the dialog names that review and the commands to get its link or end it, `prless --agent open <review-id>` and `prless --agent close <review-id>`. An earlier invitation no agent claimed does not block a new one.
+
+What the new review takes with it:
+
+- every unresolved comment of the classic review (`open`, `sent` or `answered`), as `open`, so you can send it to the agent;
+- the resolved comments those comments reply to, as resolved, so a reply keeps its thread; other resolved comments stay behind;
+- your viewed files.
+
+The carried comments are copies with new ids. In the classic review they stay where they are and are marked `sent`, as **Copy as prompt** does. Comments you write in the classic review afterwards stay there: the agent review does not follow it.
+
+Until an agent joins, the review shows **Waiting for an agent to join** with a message to paste to your agent, and copy buttons for the message and for the command alone:
+
+```text
+Join my prless review with invitation <review-id>.<code>. Run `prless --agent join --invite <review-id>.<code>` in this repository, or call start_review with invite "<review-id>.<code>" if you have the prless MCP tools.
+```
+
+The agent runs `prless --agent join --invite <invitation>` (or calls `start_review({ invite })`) in that checkout. The invitation works once, in the review's checkout only, and only on the prless server of the page, so the agent must run as the same user with the same `PRLESS_DATA_DIR`. The agent's own token is created when it joins and goes only to its private binding file; neither the page nor the invitation ever holds it. From then on the review is an ordinary agent review: the agent's `list`, `open`, `wait`, `submit` and `close` find it, and only you give the verdict. Run twice, the join finds the review it already holds. A used invitation, a wrong one and the invitation of a cancelled review are all refused with `Invalid or used invitation`.
+
+You can send comments before the agent joins: the batch waits for its first wait. **Cancel invitation** closes the review without approving it, with the note `Cancelled before an agent joined.`, and takes you back to the classic review, where you can invite again. The invitation is shown only in the tab that started the review; if that tab is lost, cancel and invite again.
+
+The page starts the review with `POST /api/repos/<repo>/agent-review?mode=&base=&head=` and the agent claims it with `POST /api/agent/reviews/<review-id>/claim`.
 
 ### Reviewing a branch or a stack
 
@@ -190,7 +214,7 @@ For agents without MCP. Each command prints one JSON result on stdout; the revie
 #    stderr: Review <review-id> (new|reused): <url>
 #            Opened in your browser.   or   Browser not opened (<reason>). Open the URL above.
 #    stdout: {"kind":"batch",...} or {"kind":"closed",...} (see below)
-#    (without --wait it prints {"kind":"joined","reviewId":"...","reused":false,"activeBatchId":null,"browser":{"status":"opened"}}
+#    (without --wait it prints {"kind":"joined","reviewId":"...","reused":false,"invited":false,"activeBatchId":null,"browser":{"status":"opened"},...}
 #    and returns at once)
 prless --agent join . --wait
 
@@ -200,13 +224,19 @@ prless --agent wait <review-id>
 # 3. Publish fixes and per-thread replies, then wait for the next batch
 prless --agent submit <review-id> --batch <batch-id> --replies replies.json --wait
 
+# Or join the review the user started in the page, with the invitation it shows
+#    stderr: Joined review <review-id> by invitation. It is open in your browser.
+#            (or Review <review-id> (invited): <url> when no page is connected)
+#    stdout: {"kind":"joined","reviewId":"...","reused":true,"invited":true,"activeBatchId":null,...}
+prless --agent join --invite <invitation>
+
 # 4. Only when the user asks you to stop: end the review from the agent side (never an approval)
 #    stderr: Review <review-id> closed.
 #    stdout: {"kind":"closed","reviewId":"...","closedBy":"agent","verdict":null,"note":"..."}
 prless --agent close <review-id> [--note <text>]
 ```
 
-`join` options: `--base <branch>` compares the checked-out branch with `<branch>` instead of the uncommitted changes, and `--head <ref>` (with `--base`) compares that branch instead of the checked-out one; stderr then says what the review compares, for example `Comparing feature against main.`. `--new` starts a new review even if the checkout has an open one; `--no-open` prints the URL without opening the browser. When the review is reused and a reviewer tab is already connected, stderr says `Review <review-id> (reused) is already open in your browser. For a fresh link run: prless --agent open <review-id>`, and no URL is printed.
+`join` options: `--base <branch>` compares the checked-out branch with `<branch>` instead of the uncommitted changes, and `--head <ref>` (with `--base`) compares that branch instead of the checked-out one; stderr then says what the review compares, for example `Comparing feature against main.`. `--new` starts a new review even if the checkout has an open one; `--no-open` prints the URL without opening the browser. `--invite <invitation>` joins the review the reviewer started in the page (see [Inviting an agent from the page](#inviting-an-agent-from-the-page)) and takes no `--new`, `--base` or `--head`. When the review is reused and a reviewer tab is already connected, stderr says `Review <review-id> (reused) is already open in your browser. For a fresh link run: prless --agent open <review-id>`, and no URL is printed.
 
 To find a review again, or get a fresh link after the tab was closed:
 

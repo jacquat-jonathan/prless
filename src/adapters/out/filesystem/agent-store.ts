@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentReviewStorage } from '../../../application/agent-review';
+import { AgentStorageError } from '../../../application/review-errors';
+import type { ReviewSession } from '../../../domain/agent-review';
 import { decodeAgentReview, encodeAgentReview } from './agent-json';
 
 export async function writePrivateFile(path: string, data: unknown) {
@@ -16,14 +18,34 @@ export async function writePrivateFile(path: string, data: unknown) {
 
 export function createAgentReviewStorage(dataDir: string): AgentReviewStorage {
   const directory = join(dataDir, 'agent-reviews');
+  async function load(id: string): Promise<ReviewSession | undefined> {
+    if (!/^[a-f0-9-]{36}$/.test(id)) return undefined;
+    try {
+      return decodeAgentReview(await readFile(join(directory, `${id}.json`), 'utf8'), id);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
   return {
-    async load(id) {
-      if (!/^[a-f0-9-]{36}$/.test(id)) return undefined;
+    load,
+    async list() {
+      let names: string[];
       try {
-        return decodeAgentReview(await readFile(join(directory, `${id}.json`), 'utf8'), id);
+        names = await readdir(directory);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
       }
+      const found: ReviewSession[] = [];
+      for (const name of names) {
+        const id = /^([a-f0-9-]{36})\.json$/.exec(name)?.[1];
+        // A corrupt file or one of an unsupported version is kept as it is and left out.
+        const review = id && await load(id).catch((error: unknown) => {
+          if (!(error instanceof AgentStorageError)) throw error;
+        });
+        if (review) found.push(review);
+      }
+      return found;
     },
     async save(review) {
       const stored = encodeAgentReview(review);

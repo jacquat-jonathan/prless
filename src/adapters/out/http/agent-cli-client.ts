@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { AgentReplyInput, AgentStatus, AgentWait, CompareTarget } from '../../../contracts/http/agent-contract';
 import { checkTarget, sameTarget, type ClosedResult } from '../../../domain/agent-review';
 import {
-  isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait,
+  isAgentClaim, isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait, parseInvitation,
 } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 import { writePrivateFile } from '../filesystem/agent-store';
@@ -121,6 +121,8 @@ export type AgentJoinResult = {
   /** null when the review is already open in a connected reviewer tab: no new link was minted. */
   url: string | null;
   reused: boolean;
+  /** Whether the agent joined a review the reviewer started in the page, with its invitation. */
+  invited: boolean;
   activeBatchId: string | null;
   browser: JoinBrowser;
   /** The range the review compares; on reuse it may differ from the one asked for. */
@@ -224,14 +226,64 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
   const show = (url: string, open: boolean): Promise<BrowserOpen> =>
     open ? openBrowser(url) : Promise.resolve({ status: 'skipped', reason: 'disabled' });
 
+  async function writeBinding(binding: Required<Binding>) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writePrivateFile(join(directory, `${binding.reviewId}.json`), binding);
+  }
+
+  /** Swaps the invitation for this agent's own token, once; the token goes only into the private binding file. */
+  async function claim(origin: string, path: string, reviewId: string, code: string): Promise<Binding> {
+    let claimed;
+    try {
+      claimed = await request(origin, 'POST', `/${reviewId}/claim`, { code, path: resolve(path) }, isAgentClaim);
+    } catch (error) {
+      if (!(error instanceof AgentHttpError)) throw error;
+      if (error.status === 404) {
+        throw new Error('Unknown review on this prless server: run the command as the same user, with the same PRLESS_DATA_DIR as the review page');
+      }
+      if (error.status === 403) {
+        throw new Error(`${error.message}. An invitation works once, on the prless server of the review page: run the command as the same user, with the same PRLESS_DATA_DIR, or ask the reviewer for a new one.`);
+      }
+      throw error;
+    }
+    if (claimed.reviewId !== reviewId) throw new Error('Reviewer server returned a different review');
+    const binding = {
+      reviewId, agentToken: claimed.agentToken, repoId: claimed.repoId, repoPath: claimed.repoPath, createdAt: new Date().toISOString(),
+    };
+    await writeBinding(binding);
+    return binding;
+  }
+
+  /** Joins the review the reviewer started in the page. Run twice, it finds its binding and claims nothing. */
+  async function joinInvited(
+    path: string, invite: string, { forceNew, open, target }: { forceNew: boolean; open: boolean; target?: CompareTarget },
+  ): Promise<AgentJoinResult> {
+    const parsed = parseInvitation(invite.trim());
+    if (!parsed) throw new Error('Invalid invitation: copy it again from the review page');
+    if (forceNew || target) throw new Error('An invitation joins the review as it is: it takes no new review, base or head');
+    const { reviewId, code } = parsed;
+    const origin = await ensureServer(dataDir);
+    const binding = (await bindings()).find(candidate => candidate.reviewId === reviewId) ?? await claim(origin, path, reviewId, code);
+    const status = await request(origin, 'GET', `/${reviewId}/status`, undefined, isAgentStatus, binding.agentToken);
+    if (status.reviewId !== reviewId) throw new Error('Reviewer server returned a different review');
+    const joined = {
+      reviewId, reused: true, invited: true, activeBatchId: status.activeBatchId, target: status.target, targetMismatch: false, branch: status.branch,
+    };
+    if (status.reviewerConnected) return { ...joined, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' } };
+    const url = await mint(origin, binding);
+    return { ...joined, url, browser: await show(url, open) };
+  }
+
   return {
     /**
      * Joins the open review of the checkout holding `path`, or starts one. A reused review gets a fresh
      * link only when no reviewer tab is connected: minting for a live tab would push its token out of the cap.
      */
     async join(
-      path: string, { forceNew = false, open = true, target }: { forceNew?: boolean; open?: boolean; target?: CompareTarget } = {},
+      path: string,
+      { forceNew = false, open = true, target, invite }: { forceNew?: boolean; open?: boolean; target?: CompareTarget; invite?: string } = {},
     ): Promise<AgentJoinResult> {
+      if (invite !== undefined) return joinInvited(path, invite, { forceNew, open, ...(target ? { target } : {}) });
       const requested = target && checkTarget(target);
       const origin = await ensureServer(dataDir);
       if (!forceNew) {
@@ -240,7 +292,7 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
         const [current] = root ? await openReviews(origin, root) : [];
         if (current) {
           const reused = {
-            reviewId: current.reviewId, reused: true, activeBatchId: current.activeBatchId, target: current.target,
+            reviewId: current.reviewId, reused: true, invited: false, activeBatchId: current.activeBatchId, target: current.target,
             targetMismatch: !!requested && !sameTarget(requested, current.target), branch: current.branch,
           };
           if (current.reviewerConnected) {
@@ -252,13 +304,12 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
       }
       const joined = await request(origin, 'POST', '', { path: resolve(path), ...(requested ? { target: requested } : {}) }, isAgentJoin);
       checkLink(origin, joined.reviewId, joined.url);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await writePrivateFile(join(directory, `${joined.reviewId}.json`), {
+      await writeBinding({
         reviewId: joined.reviewId, agentToken: joined.agentToken,
         repoId: joined.repoId, repoPath: joined.repoPath, createdAt: new Date().toISOString(),
-      } satisfies Binding);
+      });
       return {
-        reviewId: joined.reviewId, url: joined.url, reused: false, activeBatchId: null, browser: await show(joined.url, open),
+        reviewId: joined.reviewId, url: joined.url, reused: false, invited: false, activeBatchId: null, browser: await show(joined.url, open),
         target: joined.target, targetMismatch: false, branch: joined.branch,
       };
     },

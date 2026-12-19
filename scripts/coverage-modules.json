@@ -65,7 +65,8 @@
     "src/adapters/in/preact/components/RoundPicker.tsx",
     "src/adapters/in/preact/components/RoundBody.tsx",
     "src/adapters/in/preact/components/AnswerBanner.tsx",
-    "src/adapters/in/preact/notifier.ts"
+    "src/adapters/in/preact/notifier.ts",
+    "src/adapters/in/preact/components/InvitationPanel.tsx"
   ],
   "agentReview": [
     "src/application/agent-review.ts",
@@ -87,7 +88,8 @@
     "src/adapters/in/preact/components/Modal.tsx",
     "src/adapters/in/preact/components/SettingsDialog.tsx",
     "src/adapters/in/preact/components/PromptDialog.tsx",
-    "src/adapters/in/preact/components/SendBatchDialog.tsx"
+    "src/adapters/in/preact/components/SendBatchDialog.tsx",
+    "src/adapters/in/preact/components/InviteAgentDialog.tsx"
   ],
   "keyboard": [
     "src/adapters/in/preact/commands.ts",

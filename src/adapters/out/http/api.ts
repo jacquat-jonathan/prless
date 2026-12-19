@@ -2,6 +2,7 @@ import type { CommentStatusAction } from '../../../domain/comment';
 import type { CommentStatus } from '../../../domain/types';
 import type { NewComment, Query } from '../../../contracts/http/review-contract';
 import { isComment } from '../../../contracts/review-value';
+import { isAgentInvitation } from '../../../contracts/http/agent-value';
 import { decodeHttpError, isAck, isBranches, isDiff, isEdited, isFileLines, isPickedRepo, isRegistered, isRepos } from '../../../contracts/http/review-response';
 export type { Branches, DiffResponse, NewComment, Query, RepoInfo } from '../../../contracts/http/review-contract';
 
@@ -44,6 +45,7 @@ export const api = {
     call(`${r(id)}/comments/status${qs(q)}`, isAck, json('POST', { ids, status: statusByAction[action] })),
   setViewed: (id: string, q: Query, path: string, hash: string | null) =>
     call(`${r(id)}/viewed${qs(q)}`, isAck, json('POST', { path, hash })),
+  inviteAgent: (id: string, q: Query) => call(`${r(id)}/agent-review${qs(q)}`, isAgentInvitation, json('POST', {})),
 };
 
 /** Calls onChange whenever the server reports that the repo changed. Returns an unsubscribe function. */

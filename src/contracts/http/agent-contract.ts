@@ -4,6 +4,8 @@ export type {
   AgentFeedback, AgentReply, AgentReplyInput, AgentReview, AgentReviewSummary, AgentRevision, AgentRound, Closure, Verdict,
 } from '../../domain/agent-review';
 export type { CompareTarget, ReplyOutcome } from '../../domain/types';
+export type { AgentInvitation } from '../../application/review-client';
+export type { AgentClaim } from '../../application/agent-review';
 export type { AgentRoundChanges, AgentStatus, AgentSubmission, AgentSubmissionInput, AgentWait } from '../../application/agent-review';
 
 export type AgentJoin = {

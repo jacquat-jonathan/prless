@@ -36,6 +36,8 @@ The first run starts a local server on `127.0.0.1:51000` (or the next free port)
 
 After each answer, the changes picker in the sub-bar (or **View changes** on a round, or `d`) shows only what the agent changed during that round, read-only. The page tells you when the agent answers; while the tab is in the background it also marks the tab title, and sends a desktop notification once you allow it (Settings → Review, or **Notify me** while the agent works).
 
+Already reviewing? **Invite agent** in the classic page starts an agent review of the same range with your unresolved comments and shows an invitation to paste to your agent, which joins with `prless --agent join --invite INVITATION` or `start_review({ invite })`.
+
 ### MCP Server (Claude Code, OpenCode, etc.)
 
 Start the built-in MCP server with `prless mcp`:
@@ -65,6 +67,7 @@ Exposed MCP tools: `start_review`, `list_reviews`, `open_review`, `wait_for_feed
 prless --agent join .           # joins this checkout's open review or starts one, opens it in the browser
                                 # (URL on stderr, reviewId JSON on stdout; --new, --no-open)
 prless --agent join . --base main  # reviews the branch against main, committed work included
+prless --agent join --invite INVITATION  # joins the review you started with Invite agent in the page
 prless --agent wait REVIEW_ID   # waits for a batch of comments, or the closure with your verdict and note
 prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json
                                 # replies with an outcome each (fixed, wont-fix, question) and a round summary

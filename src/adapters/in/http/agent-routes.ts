@@ -88,9 +88,15 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
         const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken);
         return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target)|\/rounds\/([^/]+))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target|claim)|\/rounds\/([^/]+))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
       const [, id, action, batchId] = match;
+      if (method === 'POST' && action === 'claim') {
+        // The invitation code is the credential here: the review has no agent until it is claimed.
+        const { code, path: supplied } = object(await readBody(request));
+        const repoPath = await checkoutRoot(resolve(requiredString(supplied, 'Repository path')));
+        return send(response, 200, await reviews.claim(id, requiredString(code, 'Invitation code'), repoPath));
+      }
       const bearer = token(request);
       if (batchId !== undefined) {
         // What the agent changed in one round, for the reviewer page.

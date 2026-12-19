@@ -16,6 +16,8 @@ All notable changes to `prless` will be documented in this file.
 - Round changes: the reviewer page can show only what the agent changed during one round (send to answer), read-only, from a picker in the sub-bar, the Rounds card or `d`.
 - A notice when the agent answers: in the page, in the tab title while the tab is in the background, and as a desktop notification once allowed; the "Tell me when the agent answers" setting turns the title mark and notification off.
 - `GET /api/agent/reviews/<id>/rounds/<batch>` serves a round's changes to the reviewer page.
+- Invite an agent into a classic review: **Invite agent** starts an agent review of the same range with the unresolved comments and viewed files; the agent joins with `prless --agent join --invite <invitation>` or `start_review({ invite })`.
+- `POST /api/repos/<repo>/agent-review` and `POST /api/agent/reviews/<id>/claim`.
 
 ### Changed
 - A second wait on the same review takes over; the earlier one returns `superseded`.

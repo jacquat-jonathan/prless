@@ -21,7 +21,7 @@ afterEach(() => {
 
 it('decodes each review endpoint and uses the same authenticated context for all requests', async () => {
   const state = {
-    id: review, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: batch,
+    id: review, repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: batch, awaitingAgent: false,
     revisions: [{ id: revision, branch: 'main', capturedAt: '2026-01-01' }],
     replies: [{ id, commentId: id, batchId: batch, revisionId: revision, text: 'Fixed', author: 'agent', outcome: 'fixed' }],
     rounds: [{
@@ -66,10 +66,12 @@ it('decodes each review endpoint and uses the same authenticated context for all
   expect(fetch.mock.calls.every(([, { headers }]) => headers.authorization === 'Bearer token')).toBe(true);
   await expect(agent.client.changeCommentStatus('a b', query, [id], 'confirmCopy')).rejects.toThrow('Send feedback');
   expect(fetch).toHaveBeenCalledTimes(9);
+  // An agent review starts no other agent review.
+  expect('inviteAgent' in base && createAgentClient(review, 'token', base).client).toMatchObject({ inviteAgent: undefined });
 });
 
 it('rejects wrong-review, malformed and structured error responses', async () => {
-  const wrongReview = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, revisions: [], replies: [], rounds: [] };
+  const wrongReview = { id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, awaitingAgent: false, revisions: [], replies: [], rounds: [] };
   vi.stubGlobal('fetch', vi.fn()
     .mockResolvedValueOnce(Response.json(wrongReview))
     .mockResolvedValueOnce(Response.json({ closed: true }))
