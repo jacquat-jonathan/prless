@@ -9,10 +9,15 @@ All notable changes to `prless` will be documented in this file.
 - `prless --agent list [path] [--all]` and `prless --agent open <review-id>`, and the MCP tools `list_reviews` and `open_review`, to find a review again and get a fresh reviewer link after the tab was closed.
 - Agent joins open the review in the browser; `--no-open`, `openBrowser: false` or `PRLESS_NO_OPEN=1` turn it off, and it is skipped over SSH, in CI and without a display.
 - `wait_for_feedback` waits 1500 s by default for Claude Code (50 s for other clients, at most 3600 s) and reports progress while it waits.
+- Branch and stack agent reviews: `prless --agent join --base <branch> [--head <ref>]` and `start_review({ base, head })` compare a branch with its base, committed work included; the reviewer can switch the range between rounds.
+- Reply outcomes (`fixed`, `wont-fix`, `question`) and a Markdown round summary on agent submissions, shown as badges, "needs your reply" and a Rounds card in the page.
+- Closing a review with a verdict (approve, approve and ask the agent to commit, or close without approving) and an optional note, which the waiting agent receives.
+- `prless --agent close <review-id> [--note <text>]` and the MCP tool `close_review` end a review from the agent side; they never approve.
 
 ### Changed
 - A second wait on the same review takes over; the earlier one returns `superseded`.
 - A reviewer tab without a valid token says how to get a fresh link.
+- Closing a review from the page asks for a verdict.
 - Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 3. Run `prless stop` after upgrading so the old agent server is replaced.
 
 ## [0.1.0] - 2026-12-18

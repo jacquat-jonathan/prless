@@ -87,7 +87,7 @@ async function interruptible(action: (signal: AbortSignal) => Promise<void>) {
 
 export function createAgentCommand(client: AgentClient) {
   const root = new Command('prless --agent')
-    .description('Join a dedicated review and exchange batches with a reviewer.')
+    .description('Join a dedicated review and exchange batches with a reviewer. The reviewer closes it with a verdict; close ends it from the agent side.')
     .addHelpText('after', '\nSet PRLESS_NO_OPEN=1 to never open a browser. Over SSH, in CI or without a display the URL is only printed.')
     .showHelpAfterError('Run prless --agent --help for usage.')
     .helpCommand(false)
@@ -151,7 +151,7 @@ export function createAgentCommand(client: AgentClient) {
     .description('Wait for a batch or review closure. Ctrl-C exits the command while the review stays open.')
     .argument('<review-id>', 'ID printed by join; reuse it to resume an interrupted wait')
     .showHelpAfterError('Run prless --agent wait --help for usage.')
-    .addHelpText('after', '\nExample: prless --agent wait REVIEW_ID\nOutput: one batch, closed or superseded JSON result on stdout. superseded means a newer\nwait on the same review took over: stop waiting here.')
+    .addHelpText('after', '\nExample: prless --agent wait REVIEW_ID\nOutput: one batch, closed or superseded JSON result on stdout. superseded means a newer\nwait on the same review took over: stop waiting here. closed carries closedBy, the reviewer\'s verdict\n(approved, approved-commit or dismissed; null when the agent closed it) and their note.')
     .action(async (reviewId: string) => interruptible(async signal => {
       await printWait(client, reviewId, signal);
     }));
@@ -160,10 +160,10 @@ export function createAgentCommand(client: AgentClient) {
     .description('Capture the updated checkout and publish replies for the specified batch.')
     .argument('<review-id>', 'Review that issued the batch')
     .requiredOption('--batch <batch-id>', 'Batch to answer')
-    .requiredOption('--replies <file>', 'JSON array of { commentId, text }. Use [] to publish code without replies.')
+    .requiredOption('--replies <file>', 'JSON array of { commentId, text, outcome? }, or { "replies": [...], "summary": "..." }. Use [] to publish code without replies.')
     .option('--wait', 'Continue to wait for the next batch or closure')
     .showHelpAfterError('Run prless --agent submit --help for usage.')
-    .addHelpText('after', '\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
+    .addHelpText('after', '\noutcome says what you did about a thread: fixed, wont-fix or question. Omit it for a plain answer.\nsummary is a short Markdown summary of the round for the reviewer, at most 4000 characters.\n\nExample replies file:\n  {"replies":[{"commentId":"...","text":"Renamed it.","outcome":"fixed"}],"summary":"Renamed the helper."}\n\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
     .action(async (reviewId: string, options: { batch: string; replies: string; wait?: boolean }) => interruptible(async signal => {
       const { replies, summary } = await repliesFrom(options.replies);
       const submitted = await client.submit(reviewId, options.batch, replies, summary);

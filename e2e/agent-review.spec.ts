@@ -148,7 +148,7 @@ test('reviewer reopens a lost review', async ({ page, context }) => {
   }
 });
 
-test('agent reviews a branch, commits a fix, and the reviewer sees it', async ({ page }) => {
+test('agent reviews a branch, commits a fix, and the reviewer approves with a commit request', async ({ page }) => {
   test.setTimeout(60_000);
   const dir = await mkdtemp(join(tmpdir(), 'reviewer-agent-branch-'));
   const repo = join(dir, 'repo'); const data = join(dir, 'data');
@@ -191,13 +191,40 @@ test('agent reviews a branch, commits a fix, and the reviewer sees it', async ({
     // The agent commits its fix on the branch under review: the branch diff keeps it.
     await writeFile(join(repo, 'helper.txt'), 'new helper name\n'); git('commit', '-qam', 'Rename the helper');
     const replies = join(dir, 'replies.json');
-    await writeFile(replies, JSON.stringify([{ commentId: feedback.comments[0].id, text: 'Renamed' }]));
+    await writeFile(replies, JSON.stringify({
+      replies: [{ commentId: feedback.comments[0].id, text: 'Renamed', outcome: 'fixed' }],
+      summary: 'Renamed the helper.',
+    }));
     const submitted = await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
     expect(JSON.parse(submitted.stdout)).not.toHaveProperty('warning');
     await expect(page.getByText('Renamed', { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.row .code', { hasText: 'new helper name' })).toBeVisible();
+    // The reply carries its outcome, and the rounds card shows the round with the agent's summary.
+    const thread = page.locator('.comment').filter({ hasText: 'Rename the helper' });
+    await expect(thread.locator('.agent-reply .badge')).toHaveText('Fixed');
+    await expect(thread.locator('.meta .badge').first()).toHaveText('fixed');
+    const rounds = page.getByRole('region', { name: 'Agent rounds' });
+    await expect(rounds).toContainText('Round 1 · Agent');
+    await expect(rounds).toContainText('1 fixed');
+    await expect(rounds).toContainText('Renamed the helper.');
     await expect(page.getByRole('button', { name: 'Uncommitted vs HEAD' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Branch vs base' })).toBeEnabled();
+
+    // The reviewer approves and asks the agent to commit; the waiting agent gets the verdict and the note.
+    const waiting = run('wait', reviewId);
+    await page.getByRole('button', { name: 'Close review' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Close review' });
+    await dialog.getByLabel('Approve and ask the agent to commit').check();
+    await dialog.getByLabel('Note to the agent (optional)').fill('Squash before pushing');
+    await dialog.getByRole('button', { name: 'Close review' }).click();
+    await expect(page.getByRole('status', { name: 'Agent review · approved, commit requested' })).toBeVisible();
+    await expect(page.getByRole('note')).toContainText('You approved this review and asked the agent to commit.');
+    await expect(page.getByRole('note')).toContainText('Squash before pushing');
+    const closed = await waiting;
+    expect(JSON.parse(closed.stdout)).toEqual({
+      kind: 'closed', reviewId, closedBy: 'reviewer', verdict: 'approved-commit', note: 'Squash before pushing',
+    });
+    expect(closed.stderr).toBe('The reviewer closed the review: Approve and commit. Note: Squash before pushing\n');
   } finally {
     if (daemon) {
       try { process.kill(daemon, 'SIGTERM'); } catch { /* already stopped */ }

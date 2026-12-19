@@ -21,7 +21,14 @@ it.each([
   [['--agent', 'open'], 'Usage: prless --agent open [options] <review-id>', '--no-open'],
   [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'superseded'],
   [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'Ctrl-C'],
-  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '{ commentId, text }'],
+  [['--agent'], 'Usage: prless --agent [options] [command]', 'close'],
+  [['--agent'], 'Usage: prless --agent [options] [command]', 'verdict'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '{ commentId, text, outcome? }'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', '"summary"'],
+  [['--agent', 'submit'], 'Usage: prless --agent submit [options] <review-id>', 'fixed, wont-fix or question'],
+  [['--agent', 'wait'], 'Usage: prless --agent wait [options] <review-id>', 'verdict'],
+  [['--agent', 'close'], 'Usage: prless --agent close [options] <review-id>', '--note <text>'],
+  [['--agent', 'close'], 'Usage: prless --agent close [options] <review-id>', 'never approves'],
 ] as const)('prints help for %j without starting a server or reading Git', async (args, usage, text) => {
   const cwd = await mkdtemp(join(tmpdir(), 'reviewer-agent-help-'));
   try {
