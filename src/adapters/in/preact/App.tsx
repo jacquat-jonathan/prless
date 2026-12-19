@@ -4,6 +4,7 @@ import { CommentBox } from './components/CommentBox';
 import { CompareBar, RepoPicker } from './components/Toolbar';
 import { StackBar } from './components/StackBar';
 import { CommentThread } from './components/CommentThread';
+import { AgentRounds } from './components/AgentRounds';
 import { DiffView } from './components/DiffView';
 import { PromptDialog } from './components/PromptDialog';
 import { SendBatchDialog } from './components/SendBatchDialog';
@@ -85,6 +86,7 @@ function ReviewBody({ session, locked, showResolved, onShowResolved, settings, o
         {/* A closed review is read-only; its filters in the sidebar keep working. */}
         <fieldset class="content-lock" disabled={locked}>
         <main class="content">
+          {agent && <AgentRounds rounds={agent.rounds} replies={agent.replies} />}
           {textDrafts.overall && (
             <CommentBox
               key={`${repoId}:${query.mode}:${query.base ?? ''}:${data?.branch ?? ''}`}

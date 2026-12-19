@@ -57,7 +57,8 @@
     "src/adapters/in/preact/components/Toolbar.tsx",
     "src/adapters/in/preact/components/Dropdown.tsx",
     "src/adapters/in/preact/components/StackBar.tsx",
-    "src/adapters/in/preact/components/Icon.tsx"
+    "src/adapters/in/preact/components/Icon.tsx",
+    "src/adapters/in/preact/components/AgentRounds.tsx"
   ],
   "agentReview": [
     "src/application/agent-review.ts",

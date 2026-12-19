@@ -139,3 +139,19 @@ it.each(['null', '[]', '42', '{"repoId":1,"mode":"invalid","base":false}', '{'])
   expect(session.getState().agentMode).toBe(false);
   session.dispose();
 });
+it('shows the rounds card with outcome badges once the agent answers', async () => {
+  const { agent } = harness();
+  await screen.findByText('Feedback');
+  expect(screen.queryByRole('region', { name: 'Agent rounds' })).toBeNull();
+  api.inspect.mockResolvedValue({
+    ...agent,
+    replies: [{ id: 'reply', commentId: 'one', batchId: 'batch', revisionId: 'answer', text: 'Renamed', author: 'agent', outcome: 'fixed' }],
+    rounds: [{ batchId: 'batch', number: 1, sentRevisionId: 'sent', submittedRevisionId: 'answer', summary: 'Renamed the helper.' }],
+  });
+  const rounds = await screen.findByRole('region', { name: 'Agent rounds' }, { timeout: 4000 });
+  expect(rounds.textContent).toContain('Round 1 · Agent');
+  expect(rounds.textContent).toContain('1 fixed');
+  expect(rounds.textContent).toContain('Renamed the helper.');
+  expect(rounds.closest('main')?.firstElementChild).toBe(rounds);
+  expect(screen.getByText('Fixed').className).toBe('badge outcome-fixed');
+});
