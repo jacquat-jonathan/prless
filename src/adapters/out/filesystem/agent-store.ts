@@ -26,7 +26,7 @@ export function createAgentReviewStorage(dataDir: string): AgentReviewStorage {
       }
     },
     async save(review) {
-      const stored = { version: 1, ...review };
+      const stored = { version: 2, ...review };
       decodeAgentReview(JSON.stringify(stored), review.id);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await writePrivateFile(join(directory, `${review.id}.json`), stored);

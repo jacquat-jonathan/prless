@@ -13,7 +13,14 @@ export type AgentPort = {
   send(ids: string[]): Promise<{ batchId: string; revisionId: string }>;
   close(): Promise<{ closed: true }>;
 };
-export type SessionOptions = { agent?: AgentPort; bindingMissing?: boolean; preferred?: string | null; query?: Query };
+export type SessionOptions = {
+  agent?: AgentPort; bindingMissing?: boolean; reviewId?: string; preferred?: string | null; query?: Query;
+};
+
+/** What a reviewer tab without a valid token for the review should do; the agent can mint a fresh link. */
+export function missingReviewerToken(reviewId: string): string {
+  return `This tab has no reviewer token for review ${reviewId}. Ask the agent to reopen it, or run prless --agent open ${reviewId}.`;
+}
 type TextDraft = { text: string };
 type Drafts = { line: Draft | null; lines: Record<string, Draft>; text: Record<string, TextDraft> };
 export type SessionState = {
@@ -29,6 +36,8 @@ export type SessionState = {
   copyPending: string[] | null;
   agentMode: boolean;
   bindingMissing: boolean;
+  /** The agent review this tab belongs to, when it is one. */
+  reviewId: string | null;
   agent: AgentReview | null;
   agentError: string | null;
   agentBusy: boolean;
@@ -51,6 +60,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     copyPending: null,
     agentMode: !!options.agent || !!options.bindingMissing,
     bindingMissing: !!options.bindingMissing,
+    reviewId: options.reviewId ?? null,
     agent: null,
     agentError: null,
     agentBusy: false,

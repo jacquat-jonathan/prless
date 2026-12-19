@@ -1,6 +1,7 @@
 import {
-  activeBatch, AgentReviewError, changeThread, publicReview, publishBatch, publishSubmission, requireOpen, sortedReplies,
-  type AgentFeedback, type AgentReplyInput, type ReviewSession, type Revision,
+  activeBatch, addReviewerDigest, AgentReviewError, changeThread, hasCredential, publicReview, publishBatch, publishSubmission,
+  requireOpen, sortedReplies, summarizeReview,
+  type AgentFeedback, type AgentReplyInput, type AgentReviewSummary, type ReviewSession, type Revision,
 } from '../domain/agent-review';
 import { currentViewed } from '../domain/viewed';
 import { createComment, threadBefore, type CommentCommand, type CommentInput } from '../domain/comment';
@@ -10,7 +11,11 @@ import type { Query } from './review-model';
 export type AgentWait =
   | { kind: 'batch'; reviewId: string; batch: AgentFeedback }
   | { kind: 'closed'; reviewId: string }
+  /** A newer wait on the same review took over; this one delivered nothing. */
+  | { kind: 'superseded'; reviewId: string }
   | { kind: 'pending' };
+/** A review as the agent sees it, with whether a reviewer page asked for it lately. */
+export type AgentStatus = AgentReviewSummary & { reviewerConnected: boolean };
 export type AgentSubmission = { kind: 'submitted'; reviewId: string; batchId: string; revisionId: string };
 
 export type AgentReviewStorage = {
@@ -18,7 +23,7 @@ export type AgentReviewStorage = {
   save(review: ReviewSession): Promise<void>;
 };
 type Capture = { patch: string; branch: string; files: FileDiff[] };
-type CredentialDigest = 'reviewerDigest' | 'agentDigest';
+type Role = 'agent' | 'reviewer';
 type Dependencies = {
   storage: AgentReviewStorage;
   capture: (path: string, query?: Query) => Promise<Capture>;
@@ -28,6 +33,8 @@ type Dependencies = {
   issueToken: () => string;
   digest: (token: string) => string;
   waitMs?: number;
+  /** Milliseconds since the epoch, for presence windows. */
+  clock?: () => number;
   // Owned by the service's composition root. Each review entry is removed when its last transaction settles.
   pendingTransactions: Map<string, Promise<unknown>>;
 };
@@ -35,14 +42,17 @@ type Dependencies = {
 export function createAgentReviews(dependencies: Dependencies) {
   const { storage, capture, reanchor, newId, now, issueToken, digest } = dependencies;
   const queued = dependencies.pendingTransactions;
-  const waiting = new Map<string, () => void>();
+  const clock = dependencies.clock ?? (() => Date.now());
+  // One waiter per review: a newer wait supersedes the one before it.
+  const waiting = new Map<string, { wake: () => void; superseded: boolean }>();
+  // When the agent last waited, and when a reviewer page last asked for the review.
   const lastSeen = new Map<string, number>();
+  const reviewerSeen = new Map<string, number>();
 
-  async function load(id: string, credential: CredentialDigest, token: string): Promise<ReviewSession> {
+  async function load(id: string, role: Role, token: string): Promise<ReviewSession> {
     const review = await storage.load(id);
     if (!review) throw new AgentReviewError('missing', 'Unknown review');
-    const expected = review[credential];
-    if (!token || digest(token) !== expected) throw new AgentReviewError('forbidden', 'Invalid review credentials');
+    if (!token || !hasCredential(review, role, digest(token))) throw new AgentReviewError('forbidden', 'Invalid review credentials');
     return review;
   }
 
@@ -60,7 +70,7 @@ export function createAgentReviews(dependencies: Dependencies) {
 
   function edit<T>(id: string, token: string, mutate: (review: ReviewSession) => T): Promise<T> {
     return serialize(id, async () => {
-      const review = await load(id, 'reviewerDigest', token);
+      const review = await load(id, 'reviewer', token);
       requireOpen(review);
       const value = mutate(review);
       await storage.save(review);
@@ -70,7 +80,7 @@ export function createAgentReviews(dependencies: Dependencies) {
 
   async function delivery(id: string, token: string): Promise<AgentWait> {
     return serialize(id, async () => {
-      const review = await load(id, 'agentDigest', token);
+      const review = await load(id, 'agent', token);
       if (review.closed) return { kind: 'closed', reviewId: id };
       const batch = activeBatch(review);
       if (!batch) return { kind: 'pending' };
@@ -98,25 +108,40 @@ export function createAgentReviews(dependencies: Dependencies) {
       const reviewerToken = issueToken();
       const initial = revision(await capture(repoPath));
       const review: ReviewSession = {
-        id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigest: digest(reviewerToken),
+        id: newId(), repoId, repoPath, agentDigest: digest(agentToken), reviewerDigests: [digest(reviewerToken)],
         closed: false, comments: [], versions: {}, viewed: {}, revisions: [initial], batches: [], replies: [],
       };
       await storage.save(review);
       return { reviewId: review.id, agentToken, reviewerToken };
     },
     async inspect(id: string, token: string) {
-      const review = await load(id, 'reviewerDigest', token);
-      const agentConnected = waiting.has(id) || Date.now() - (lastSeen.get(id) ?? 0) < 3_000;
+      const review = await load(id, 'reviewer', token);
+      reviewerSeen.set(id, clock());
+      const agentConnected = waiting.has(id) || clock() - (lastSeen.get(id) ?? -Infinity) < 3_000;
       return { ...publicReview(review), agentConnected };
     },
+    async status(id: string, token: string): Promise<AgentStatus> {
+      const review = await load(id, 'agent', token);
+      const reviewerConnected = clock() - (reviewerSeen.get(id) ?? -Infinity) < 90_000;
+      return { ...summarizeReview(review), reviewerConnected };
+    },
+    issueReviewerLink(id: string, token: string) {
+      return serialize(id, async () => {
+        const review = await load(id, 'agent', token);
+        const reviewerToken = issueToken();
+        addReviewerDigest(review, digest(reviewerToken));
+        await storage.save(review);
+        return { reviewerToken, repoId: review.repoId };
+      });
+    },
     async checkRepo(id: string, token: string, repoId: string) {
-      if ((await load(id, 'reviewerDigest', token)).repoId !== repoId) {
+      if ((await load(id, 'reviewer', token)).repoId !== repoId) {
         throw new AgentReviewError('missing', 'Review does not belong to this repository');
       }
     },
     snapshot(id: string, token: string, query?: Query) {
       return serialize(id, async () => {
-        const review = await load(id, 'reviewerDigest', token);
+        const review = await load(id, 'reviewer', token);
         const { files, branch } = await capture(review.repoPath, query);
         const viewed = currentViewed(review.viewed, files);
         if (viewed !== review.viewed) {
@@ -145,7 +170,7 @@ export function createAgentReviews(dependencies: Dependencies) {
     },
     send(id: string, token: string, commentIds: string[]) {
       return serialize(id, async () => {
-        const review = await load(id, 'reviewerDigest', token);
+        const review = await load(id, 'reviewer', token);
         requireOpen(review);
         const ids = Array.from(new Set(commentIds)).sort();
         const existing = activeBatch(review);
@@ -167,35 +192,42 @@ export function createAgentReviews(dependencies: Dependencies) {
         };
         publishBatch(review, batch, captured);
         await storage.save(review);
-        waiting.get(id)?.();
+        waiting.get(id)?.wake();
         return { batchId: batch.id, revisionId: captured.id };
       });
     },
     async wait(id: string, token: string, signal: AbortSignal): Promise<AgentWait> {
-      await load(id, 'agentDigest', token);
+      await load(id, 'agent', token);
       if (signal.aborted) return { kind: 'pending' };
-      if (waiting.has(id)) throw new AgentReviewError('conflict', 'Another agent is already waiting for this review');
-      lastSeen.set(id, Date.now());
+      lastSeen.set(id, clock());
       let wake!: () => void;
       const ready = new Promise<void>(resolve => { wake = resolve; });
-      waiting.set(id, wake);
+      const entry = { wake, superseded: false };
+      const previous = waiting.get(id);
+      if (previous) {
+        previous.superseded = true;
+        previous.wake();
+      }
+      waiting.set(id, entry);
       signal.addEventListener('abort', wake, { once: true });
       const timeout = setTimeout(wake, dependencies.waitMs ?? 20_000);
       try {
-        const first = await delivery(id, token);
-        if (first.kind !== 'pending') return first;
-        await ready;
-        return signal.aborted ? { kind: 'pending' } : await delivery(id, token);
+        let result = await delivery(id, token);
+        if (result.kind === 'pending') {
+          await ready;
+          if (!signal.aborted && !entry.superseded) result = await delivery(id, token);
+        }
+        return entry.superseded ? { kind: 'superseded', reviewId: id } : result;
       } finally {
         clearTimeout(timeout);
         signal.removeEventListener('abort', wake);
-        waiting.delete(id);
-        if (!signal.aborted) lastSeen.set(id, Date.now());
+        if (waiting.get(id) === entry) waiting.delete(id);
+        if (!signal.aborted) lastSeen.set(id, clock());
       }
     },
     submit(id: string, token: string, batchId: string, input: AgentReplyInput[]): Promise<AgentSubmission> {
       return serialize(id, async () => {
-        const review = await load(id, 'agentDigest', token);
+        const review = await load(id, 'agent', token);
         const batch = review.batches.find(candidate => candidate.id === batchId);
         if (!batch) throw new AgentReviewError('missing', 'Unknown batch');
         const replies = sortedReplies(input);
@@ -220,12 +252,12 @@ export function createAgentReviews(dependencies: Dependencies) {
     },
     close(id: string, token: string) {
       return serialize(id, async () => {
-        const review = await load(id, 'reviewerDigest', token);
+        const review = await load(id, 'reviewer', token);
         if (!review.closed) {
           review.closed = true;
           await storage.save(review);
         }
-        waiting.get(id)?.();
+        waiting.get(id)?.wake();
         return { closed: true as const };
       });
     },

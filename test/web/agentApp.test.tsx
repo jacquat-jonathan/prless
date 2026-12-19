@@ -58,7 +58,7 @@ it('shows an error for a failed send, allows retry, and renders closed reviews r
 it('requests the original capability when a reviewer link has no token', () => {
   history.replaceState(null, '', '/?repo=repo&review=missing');
   render(<App session={createBrowserSession()} />);
-  expect(screen.getByText(/missing its reviewer token/)).toBeTruthy();
+  expect(screen.getByText('This tab has no reviewer token for review missing. Ask the agent to reopen it, or run prless --agent open missing.')).toBeTruthy();
   expect(api.inspect).not.toHaveBeenCalled();
 });
 it('renders replies under their matching thread and preserves review status actions', async () => {

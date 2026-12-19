@@ -5,6 +5,9 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultDataDir, review, runCli } from '../src/bootstrap/cli';
+import { createApp } from '../src/bootstrap/server';
+import { assertGitRepo } from '../src/adapters/out/git/git';
+import { createLocalReview } from '../src/adapters/out/local/review-runtime';
 import { makeTmpRepo } from './helpers/tmpRepo';
 
 const closers: Array<() => Promise<void>> = [];
@@ -35,6 +38,18 @@ describe('review()', () => {
     const info = JSON.parse(await readFile(join(dir, 'server.json'), 'utf8'));
     expect(info).toMatchObject({ port: r.port, pid: process.pid });
     expect((await fetch(`http://127.0.0.1:${r.port}/api/repos`)).status).toBe(200);
+  });
+
+  it('hands the review URL to the browser opener unless opening is turned off', async () => {
+    const dir = await dataDir();
+    const repo = await makeTmpRepo({ 'a.txt': 'x\n' });
+    const openBrowser = vi.fn(async () => ({ status: 'skipped' as const, reason: 'ci' as const }));
+    const local = createLocalReview({ createApp, assertGitRepo, openBrowser });
+    const r = await local(repo.dir, { dataDir: dir, preferredPort: 0 });
+    closers.push(r.close!);
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(r.url);
+    await local(repo.dir, { dataDir: dir, preferredPort: 0, open: false });
+    expect(openBrowser).toHaveBeenCalledOnce();
   });
 
   it('second invocation reuses the running server', async () => {
@@ -149,6 +164,9 @@ describe('the CLI entry point', () => {
     vi.stubEnv('PATH', `${dir}:${process.env.PATH ?? ''}`);
     vi.stubEnv('PRLESS_DATA_DIR', dir);
     vi.stubEnv('REVIEWER_TEST_OPENED_URL', marker);
+    // The opener skips headless sessions; this one runs a stand-in command that only records the URL.
+    for (const name of ['PRLESS_NO_OPEN', 'CI', 'SSH_CONNECTION', 'SSH_TTY']) vi.stubEnv(name, '');
+    vi.stubEnv('DISPLAY', ':0');
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const server = await review(repo.dir, { ...base, dataDir: dir, preferredPort: 0 });
     try {
@@ -164,6 +182,16 @@ describe('the CLI entry point', () => {
       await server.close?.();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('runs agent commands with the client wired to the data directory', async () => {
+    const dir = await dataDir();
+    vi.stubEnv('PRLESS_DATA_DIR', dir);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const cliProcess = { on: vi.fn(), exit: vi.fn() };
+    await runCli(['--agent', 'list', '--all'], cliProcess);
+    expect(cliProcess.exit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual({ kind: 'reviews', reviews: [] });
   });
 
   it('reports an invalid repo and exits with status 1 without registering signal handlers', async () => {

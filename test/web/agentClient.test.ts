@@ -24,3 +24,10 @@ it('surfaces server errors without sending a classic mutation', async () => {
   const agent = createAgentClient('review-2', 'token', base);
   await expect(agent.send(['x'])).rejects.toThrow('Batch pending');
 });
+it('tells a tab whose reviewer token was refused how to get a fresh link', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ error: 'Invalid review credentials' }) }));
+  const agent = createAgentClient('review-3', 'stale', base);
+  await expect(agent.inspect()).rejects.toThrow('This tab has no reviewer token for review review-3. Ask the agent to reopen it, or run prless --agent open review-3.');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found', json: async () => ({ error: 'Unknown review' }) }));
+  await expect(agent.inspect()).rejects.toThrow('Unknown review');
+});

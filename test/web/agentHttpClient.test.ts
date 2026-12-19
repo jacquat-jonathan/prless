@@ -70,7 +70,11 @@ it('rejects wrong-review, malformed and structured error responses', async () =>
   for (const action of [agent.inspect, agent.close, () => agent.send([id])]) {
     await expect(action()).rejects.toThrow('invalid response');
   }
-  await expect(agent.inspect()).rejects.toMatchObject({ message: 'Wrong token', status: 403, code: 'agent_review_forbidden' });
+  // A refused reviewer token from inspect carries the way to a fresh link instead of the server's message.
+  await expect(agent.inspect()).rejects.toMatchObject({
+    message: `This tab has no reviewer token for review ${review}. Ask the agent to reopen it, or run prless --agent open ${review}.`,
+    status: 403, code: 'agent_review_forbidden',
+  });
 });
 
 it('rejects legacy anchorless comments in agent review responses', async () => {

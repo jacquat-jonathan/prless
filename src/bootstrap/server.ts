@@ -7,7 +7,7 @@ import { createRegistry } from '../adapters/out/filesystem/registry';
 import { createStore } from '../adapters/out/filesystem/store';
 import { watchRepo } from '../adapters/out/filesystem/watch';
 import { appendLog } from '../adapters/out/filesystem/logger';
-import { assertGitRepo, currentBranch, getRawDiff, reviewGit } from '../adapters/out/git/git';
+import { assertGitRepo, checkoutRoot, currentBranch, getRawDiff, reviewGit } from '../adapters/out/git/git';
 import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
 import { createAgentReviewStorage } from '../adapters/out/filesystem/agent-store';
@@ -55,7 +55,7 @@ export function createApp(opts: {
     waitMs: opts.agentWaitMs,
   });
   return createHttpServer({
-    webDir, reviews, registry, subscriptions, agentReviews,
+    webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot,
     pickFolder: opts.pickFolder === undefined ? folderPicker() : opts.pickFolder,
   });
 }

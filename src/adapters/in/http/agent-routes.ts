@@ -10,6 +10,8 @@ type AgentReviews = ReturnType<typeof createAgentReviews>;
 type Dependencies = {
   reviews: AgentReviews;
   registerRepo: (path: string) => Promise<string>;
+  /** The canonical top level of the checkout holding a path. */
+  checkoutRoot: (path: string) => Promise<string>;
   readBody: (request: IncomingMessage) => Promise<unknown>;
   send: (response: ServerResponse, status: number, value: unknown) => void;
 };
@@ -43,7 +45,15 @@ function parseReplies(value: unknown): AgentReplyInput[] {
 
 const reviewerActions = { resolved: 'resolve', open: 'reopen' } satisfies Record<string, CommentStatusAction>;
 
-export function createAgentRoutes({ reviews, registerRepo, readBody, send }: Dependencies) {
+/** The reviewer page of a review; the token rides in the fragment, which browsers never send to a server. */
+function reviewerUrl(host: string | undefined, repoId: string, reviewId: string, reviewerToken: string): string {
+  const url = new URL('/', `http://${host}`);
+  url.search = new URLSearchParams({ repo: repoId, review: reviewId }).toString();
+  url.hash = new URLSearchParams({ reviewer: reviewerToken }).toString();
+  return url.href;
+}
+
+export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBody, send }: Dependencies) {
   function token(request: IncomingMessage): string {
     return /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
   }
@@ -53,23 +63,27 @@ export function createAgentRoutes({ reviews, registerRepo, readBody, send }: Dep
       const { method } = request;
       const path = url.pathname;
       response.setHeader('cache-control', 'no-store');
-      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 1, pid: process.pid });
+      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 2, pid: process.pid });
       if (method === 'POST' && path === '/api/agent/reviews') {
         const { path: supplied } = object(await readBody(request));
-        const repoPath = resolve(requiredString(supplied, 'Repository path'));
+        const repoPath = await checkoutRoot(resolve(requiredString(supplied, 'Repository path')));
         const repoId = await registerRepo(repoPath);
         const { agentToken, reviewerToken, reviewId } = await reviews.join(repoId, repoPath);
-        const reviewUrl = new URL('/', `http://${request.headers.host}`);
-        reviewUrl.search = new URLSearchParams({ repo: repoId, review: reviewId }).toString();
-        reviewUrl.hash = new URLSearchParams({ reviewer: reviewerToken }).toString();
-        return send(response, 201, { reviewId, url: reviewUrl.href, agentToken });
+        const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken);
+        return send(response, 201, { reviewId, url, agentToken, repoId, repoPath });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|status|reviewer-link))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
       const [, id, action] = match;
       const bearer = token(request);
       if (method === 'GET' && !action) return send(response, 200, await reviews.inspect(id, bearer));
-      if (method !== 'POST') throw new AgentReviewError('missing', 'Unknown agent route');
+      if (method === 'GET' && action === 'status') return send(response, 200, await reviews.status(id, bearer));
+      if (method !== 'POST' || action === 'status') throw new AgentReviewError('missing', 'Unknown agent route');
+      if (action === 'reviewer-link') {
+        object(await readBody(request));
+        const { reviewerToken, repoId } = await reviews.issueReviewerLink(id, bearer);
+        return send(response, 200, { reviewId: id, url: reviewerUrl(request.headers.host, repoId, id, reviewerToken) });
+      }
       if (action === 'send') {
         const { ids } = object(await readBody(request));
         return send(response, 200, await reviews.send(id, bearer, stringList(ids)));

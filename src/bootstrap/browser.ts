@@ -41,7 +41,7 @@ export function createBrowserSession() {
   let stored = '';
   try { stored = sessionStorage.getItem(key) ?? ''; } catch { /* unavailable */ }
   const capability = token ?? stored;
-  if (!capability) return createSession(base, { bindingMissing: true });
+  if (!capability) return createSession(base, { bindingMissing: true, reviewId });
   const agent = createAgentClient(reviewId, capability, base);
-  return createSession(agent.client, { agent, preferred, query: { mode: 'uncommitted' } });
+  return createSession(agent.client, { agent, reviewId, preferred, query: { mode: 'uncommitted' } });
 }

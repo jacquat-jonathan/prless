@@ -1,13 +1,20 @@
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMcpHandler, runMcpServer, type McpAgentClient } from '../src/adapters/in/mcp/agent-mcp';
 
 function makeClient() {
-  const join = vi.fn(async (path: string) => ({ reviewId: 'rev-1', url: `http://127.0.0.1:4173/#r=${path}`, agentToken: 'secret-token' }));
+  const join = vi.fn<McpAgentClient['join']>(async (path: string) => ({
+    reviewId: 'rev-1', url: `http://127.0.0.1:4173/#r=${path}`, reused: false, activeBatchId: null, browser: { status: 'opened' },
+    agentToken: 'secret-token',
+  }));
+  const list = vi.fn<McpAgentClient['list']>(async () => []);
+  const reopen = vi.fn<McpAgentClient['reopen']>(async (reviewId: string) => ({
+    reviewId, url: 'http://127.0.0.1:4173/?review=rev-1#reviewer=fresh', browser: { status: 'skipped', reason: 'ssh' },
+  }));
   const wait = vi.fn<McpAgentClient['wait']>(async () => ({ kind: 'batch' as const, reviewId: 'rev-1', batchId: 'b-1', revisionId: 'r-1', feedbackPath: '/tmp/fb.json' }));
   const submit = vi.fn(async () => ({ kind: 'submitted' as const, reviewId: 'rev-1', batchId: 'b-1', revisionId: 'r-2', replies: 1 }));
-  const client: McpAgentClient = { join, wait, submit };
-  return { client, join, wait, submit };
+  const client: McpAgentClient = { join, list, reopen, wait, submit };
+  return { client, join, list, reopen, wait, submit };
 }
 
 describe('agent MCP server', () => {
@@ -23,12 +30,15 @@ describe('agent MCP server', () => {
 
     const list = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, signal);
     const tools = ((list?.result as { tools: { name: string }[] } | undefined)?.tools ?? []).map((t) => t.name);
-    expect(tools).toEqual(['start_review', 'wait_for_feedback', 'submit_replies']);
+    expect(tools).toEqual(['start_review', 'list_reviews', 'open_review', 'wait_for_feedback', 'submit_replies']);
 
     const started = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'start_review', arguments: { path: '/repo' } } }, signal);
-    expect(join).toHaveBeenCalledWith('/repo');
+    expect(join).toHaveBeenCalledWith('/repo', { forceNew: false, open: true });
     const startedText = (started?.result as { content: { text: string }[] } | undefined)?.content[0].text ?? '';
-    expect(JSON.parse(startedText)).toEqual({ reviewId: 'rev-1', url: 'http://127.0.0.1:4173/#r=/repo' });
+    expect(JSON.parse(startedText)).toEqual({
+      reviewId: 'rev-1', reused: false, url: 'http://127.0.0.1:4173/#r=/repo', browser: { status: 'opened' }, activeBatchId: null,
+      next: 'The review is open in the user\'s browser. Call wait_for_feedback to wait for the reviewer.',
+    });
     expect(startedText).not.toContain('secret-token');
 
     const waited = await handle({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'wait_for_feedback', arguments: { reviewId: 'rev-1' } } }, signal);
@@ -112,5 +122,162 @@ describe('agent MCP server', () => {
     input.end();
     await done;
     expect(out.trim().split('\n').map((l) => JSON.parse(l) as { id: number })).toEqual([{ jsonrpc: '2.0', id: 8, result: {} }]);
+  });
+
+  const text = (reply: Record<string, unknown> | null) => (reply!.result as { content: { text: string }[] }).content[0].text;
+  const call = (name: string, args: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...extra } });
+
+  it('lists the new tools with their arguments', async () => {
+    const list = await createMcpHandler(makeClient().client, '1')({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, new AbortController().signal);
+    const tools = (list!.result as { tools: { name: string; inputSchema: { properties: Record<string, { type: string }>; required?: string[] } }[] }).tools;
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema]));
+    expect(Object.keys(byName.start_review.properties)).toEqual(['path', 'new', 'openBrowser']);
+    expect(byName.start_review.properties.new.type).toBe('boolean');
+    expect(Object.keys(byName.list_reviews.properties)).toEqual(['path', 'all']);
+    expect(byName.open_review.required).toEqual(['reviewId']);
+    expect(Object.keys(byName.open_review.properties)).toEqual(['reviewId', 'openBrowser']);
+  });
+
+  it('passes new and openBrowser to start_review and says what to do next', async () => {
+    const { client, join } = makeClient();
+    const handle = createMcpHandler(client, '1');
+    const signal = new AbortController().signal;
+    join.mockResolvedValueOnce({ reviewId: 'rev-1', url: 'http://x/', reused: false, activeBatchId: null, browser: { status: 'skipped', reason: 'ssh' } });
+    const skipped = JSON.parse(text(await handle(call('start_review', { new: true, openBrowser: false }), signal))) as { next: string };
+    expect(join).toHaveBeenCalledWith('.', { forceNew: true, open: false });
+    expect(skipped.next).toBe('The browser did not open: share url with the user. Call wait_for_feedback to wait for the reviewer.');
+    join.mockResolvedValueOnce({ reviewId: 'rev-1', url: null, reused: true, activeBatchId: 'b-1', browser: { status: 'skipped', reason: 'reviewer-connected' } });
+    expect(JSON.parse(text(await handle(call('start_review', {}), signal)))).toEqual({
+      reviewId: 'rev-1', reused: true, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' }, activeBatchId: 'b-1',
+      next: 'The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link. A feedback batch is waiting: call wait_for_feedback to receive it.',
+    });
+    const invalid = await handle(call('start_review', { new: 'yes' }), signal);
+    expect(invalid?.result).toMatchObject({ isError: true, content: [{ text: 'new must be a boolean' }] });
+  });
+
+  it('lists reviews and reopens one', async () => {
+    const { client, list, reopen } = makeClient();
+    const handle = createMcpHandler(client, '1');
+    const signal = new AbortController().signal;
+    expect(JSON.parse(text(await handle(call('list_reviews', { path: '/repo', all: true }), signal)))).toEqual({ reviews: [] });
+    expect(list).toHaveBeenCalledWith({ path: '/repo', all: true });
+    await handle(call('list_reviews', {}), signal);
+    expect(list).toHaveBeenLastCalledWith({ path: '.', all: false });
+    expect(JSON.parse(text(await handle(call('open_review', { reviewId: 'rev-1' }), signal)))).toEqual({
+      reviewId: 'rev-1', url: 'http://127.0.0.1:4173/?review=rev-1#reviewer=fresh', browser: { status: 'skipped', reason: 'ssh' },
+    });
+    expect(reopen).toHaveBeenCalledWith('rev-1', { open: true });
+    await handle(call('open_review', { reviewId: 'rev-1', openBrowser: false }), signal);
+    expect(reopen).toHaveBeenLastCalledWith('rev-1', { open: false });
+    expect((await handle(call('open_review', {}), signal))?.result).toMatchObject({ isError: true });
+  });
+
+  /** A wait that only ends when its signal aborts, recording when that happened. */
+  function hangingWait(wait: ReturnType<typeof makeClient>['wait']) {
+    wait.mockImplementation((_id, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    }));
+  }
+  async function initialized(client: McpAgentClient, clientName?: string, notify?: (message: Record<string, unknown>) => void) {
+    const handle = createMcpHandler(client, '1', undefined, notify);
+    await handle({ jsonrpc: '2.0', id: 0, method: 'initialize', params: clientName ? { clientInfo: { name: clientName } } : {} }, new AbortController().signal);
+    return handle;
+  }
+  async function pendingAfter(handle: ReturnType<typeof createMcpHandler>, args: Record<string, unknown>, seconds: number) {
+    const settled = vi.fn();
+    const reply = handle(call('wait_for_feedback', { reviewId: 'rev-1', ...args }), new AbortController().signal).then((value) => { settled(); return value; });
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(JSON.parse(text(await reply))).toMatchObject({ kind: 'pending', reviewId: 'rev-1' });
+  }
+
+  describe('with fake timers', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('waits 1500 s by default for claude-code, 50 s for other clients, and at most 3600 s', async () => {
+      const { client, wait } = makeClient();
+      hangingWait(wait);
+      await pendingAfter(await initialized(client, 'claude-code'), {}, 1500);
+      await pendingAfter(await initialized(client, 'codex'), {}, 50);
+      await pendingAfter(await initialized(client), {}, 50);
+      await pendingAfter(await initialized(client, 'codex'), { timeoutSeconds: 9999 }, 3600);
+      await pendingAfter(await initialized(client, 'claude-code'), { timeoutSeconds: 5 }, 5);
+    });
+
+    it('reports progress with the request token every 15 s while waiting, and stops at the response', async () => {
+      const { client, wait } = makeClient();
+      hangingWait(wait);
+      const notify = vi.fn();
+      const handle = await initialized(client, 'claude-code', notify);
+      const reply = handle(call('wait_for_feedback', { reviewId: 'rev-1', timeoutSeconds: 40 }, { _meta: { progressToken: 'tok' } }), new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(notify).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(40_000);
+      await reply;
+      expect(notify.mock.calls.map(([message]) => message)).toEqual([1, 2].map((progress) => ({
+        jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'tok', progress, message: 'Waiting for the reviewer' },
+      })));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('sends no progress without a token or after a cancel', async () => {
+      const { client, wait } = makeClient();
+      hangingWait(wait);
+      const notify = vi.fn();
+      const handle = await initialized(client, 'claude-code', notify);
+      const quiet = handle(call('wait_for_feedback', { reviewId: 'rev-1', timeoutSeconds: 40 }), new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(40_000);
+      await quiet;
+      const cancel = new AbortController();
+      const cancelled = handle(call('wait_for_feedback', { reviewId: 'rev-1' }, { _meta: { progressToken: 7 } }), cancel.signal).catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(notify.mock.calls[0][0]).toMatchObject({ params: { progressToken: 7, progress: 1 } });
+      cancel.abort();
+      await cancelled;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it('passes superseded through with a hint to stop waiting', async () => {
+    const { client, wait } = makeClient();
+    wait.mockResolvedValueOnce({ kind: 'superseded', reviewId: 'rev-1' });
+    const reply = await createMcpHandler(client, '1')(call('wait_for_feedback', { reviewId: 'rev-1' }), new AbortController().signal);
+    expect(JSON.parse(text(reply))).toEqual({
+      kind: 'superseded', reviewId: 'rev-1',
+      hint: 'A newer wait_for_feedback call on this review took over. Stop waiting here; do not call it again for this wait.',
+    });
+    expect(wait).toHaveBeenCalledOnce();
+  });
+
+  it('writes progress notifications to the same stream as responses', async () => {
+    const { client, wait } = makeClient();
+    let release: () => void = () => undefined;
+    wait.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ kind: 'closed', reviewId: 'rev-1' }); }));
+    vi.useFakeTimers();
+    try {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      let out = '';
+      output.on('data', (chunk) => { out += String(chunk); });
+      const done = runMcpServer(client, '1', { input, output });
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'wait_for_feedback', arguments: { reviewId: 'rev-1' }, _meta: { progressToken: 'p' } } })}\n`);
+      await vi.advanceTimersByTimeAsync(15_000);
+      release();
+      input.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await done;
+      const lines = out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines.map((line) => line.method ?? line.id)).toEqual(['notifications/progress', 3]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

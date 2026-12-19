@@ -22,7 +22,7 @@ function fixture(): ReviewSession {
   };
   return {
     id: randomUUID(), repoId: 'repo', repoPath: '/repo',
-    agentDigest: 'a'.repeat(64), reviewerDigest: 'b'.repeat(64), closed: false,
+    agentDigest: 'a'.repeat(64), reviewerDigests: ['b'.repeat(64), 'c'.repeat(64)], closed: false,
     comments: [comment], viewed: { 'file.txt': 'hash' }, versions: { [comment.id]: 3 },
     revisions: [initial, submitted], batches: [batch],
     replies: [{ ...reply, id: randomUUID(), batchId: batch.id, revisionId: submitted.id, author: 'agent' }],
@@ -39,7 +39,7 @@ it('round-trips an answered review with private permissions', async () => {
     expect(await store.load(review.id)).toEqual(review);
     const file = join(dataDir, 'agent-reviews', `${review.id}.json`);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(1);
+    expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(2);
     expect(await store.load('../server')).toBeUndefined();
   } finally {
     await rm(dataDir, { recursive: true, force: true });
@@ -54,7 +54,7 @@ it('preserves the original corrupt file and rejects a mismatched identity', asyn
     const file = join(directory, `${review.id}.json`);
     await mkdir(directory);
     const store = createAgentReviewStorage(dataDir);
-    for (const contents of ['{ broken', JSON.stringify({ version: 1, ...review, id: randomUUID() })]) {
+    for (const contents of ['{ broken', JSON.stringify({ version: 2, ...review, id: randomUUID() })]) {
       await writeFile(file, contents, { mode: 0o600 });
       await expect(store.load(review.id)).rejects.toThrow('The original file was preserved.');
       expect(await readFile(file, 'utf8')).toBe(contents);
@@ -66,7 +66,7 @@ it('preserves the original corrupt file and rejects a mismatched identity', asyn
 
 it('rejects unsupported schemas and inconsistent batch, reply and revision references', () => {
   const review = fixture();
-  expect(() => decodeAgentReview(JSON.stringify({ ...review, version: 2 }), review.id)).toThrow('unsupported version');
+  expect(() => decodeAgentReview(JSON.stringify({ ...review, version: 3 }), review.id)).toThrow('unsupported version');
   for (const changed of [
     { agentDigest: 'visible credential' },
     { versions: {} },
@@ -80,7 +80,7 @@ it('rejects unsupported schemas and inconsistent batch, reply and revision refer
     { replies: [{ ...review.replies[0], revisionId: randomUUID() }] },
     { replies: [{ ...review.replies[0], author: 'reviewer' }] },
   ]) {
-    expect(() => decodeAgentReview(JSON.stringify({ version: 1, ...review, ...changed }), review.id))
+    expect(() => decodeAgentReview(JSON.stringify({ version: 2, ...review, ...changed }), review.id))
       .toThrow('invalid format');
   }
 });
@@ -137,12 +137,55 @@ it('preserves invalid batch or reply history and loads a submitted batch followe
       { comments: valid.comments.map(comment => comment.id === pendingComment.id ? { ...comment, anchor: undefined } : comment) },
       { batches: [submitted, { ...pending, comments: [{ ...pendingComment, anchor: undefined }] }] },
     ]) {
-      const raw = JSON.stringify({ version: 1, ...valid, ...changed });
+      const raw = JSON.stringify({ version: 2, ...valid, ...changed });
       await writeFile(file, raw);
       await expect(store.load(review.id)).rejects.toThrow('The original file was preserved.');
       expect(await readFile(file, 'utf8')).toBe(raw);
     }
   } finally {
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+it('loads a version 1 review with its single reviewer digest and saves it as version 2', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-upgrade-'));
+  try {
+    const { reviewerDigests: _digests, ...review } = fixture();
+    const legacy = { version: 1, ...review, reviewerDigest: 'd'.repeat(64) };
+    const upgraded: ReviewSession = { ...review, reviewerDigests: ['d'.repeat(64)] };
+    expect(decodeAgentReview(JSON.stringify(legacy), review.id)).toEqual(upgraded);
+    const directory = join(dataDir, 'agent-reviews');
+    const file = join(directory, `${review.id}.json`);
+    await mkdir(directory);
+    await writeFile(file, JSON.stringify(legacy), { mode: 0o600 });
+    const store = createAgentReviewStorage(dataDir);
+    const loaded = await store.load(review.id);
+    expect(loaded).toEqual(upgraded);
+    await store.save(loaded!);
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    expect(saved).toEqual({ version: 2, ...upgraded });
+    expect(saved).not.toHaveProperty('reviewerDigest');
+    expect(await store.load(review.id)).toEqual(upgraded);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+it('rejects a reviewer digest list that is empty, malformed or mixed with the version 1 field', () => {
+  const review = fixture();
+  const { reviewerDigests: _digests, ...withoutList } = review;
+  for (const stored of [
+    { version: 2, ...review, reviewerDigests: [] },
+    { version: 2, ...review, reviewerDigests: ['b'.repeat(64), 'visible credential'] },
+    { version: 2, ...review, reviewerDigests: 'b'.repeat(64) },
+    { version: 2, ...withoutList },
+    { version: 2, ...review, reviewerDigest: 'b'.repeat(64) },
+    { version: 2, ...withoutList, reviewerDigest: 'b'.repeat(64) },
+    { version: 1, ...withoutList },
+    { version: 1, ...withoutList, reviewerDigest: 'visible credential' },
+    { version: 1, ...review },
+    { version: 1, ...review, reviewerDigest: 'b'.repeat(64) },
+  ]) {
+    expect(() => decodeAgentReview(JSON.stringify(stored), review.id)).toThrow('invalid format');
   }
 });

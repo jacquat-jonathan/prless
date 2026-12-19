@@ -1,16 +1,24 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import type { AgentSubmission } from '../../../application/agent-review';
+import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
 import type { AgentReplyInput } from '../../../domain/agent-review';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 export type McpAgentWaitResult =
   | { kind: 'batch'; reviewId: string; batchId: string; revisionId: string; feedbackPath: string }
-  | { kind: 'closed'; reviewId: string };
+  | { kind: 'closed'; reviewId: string }
+  | { kind: 'superseded'; reviewId: string };
+
+/** Whether the browser opened, or why it was not opened. */
+export type McpBrowser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: string };
 
 export type McpAgentClient = {
-  join(path: string): Promise<{ reviewId: string; url: string }>;
+  join(path: string, options: { forceNew: boolean; open: boolean }): Promise<{
+    reviewId: string; url: string | null; reused: boolean; activeBatchId: string | null; browser: McpBrowser;
+  }>;
+  list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
+  reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: McpBrowser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<McpAgentWaitResult>;
   submit(reviewId: string, batchId: string, replies: AgentReplyInput[]): Promise<AgentSubmission>;
 };
@@ -26,22 +34,54 @@ type JsonRpcRequest = {
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 /** A human review takes minutes, longer than many clients let one tool call run: the wait returns in time and is called again. */
 const DEFAULT_WAIT_SECONDS = 50;
-const MAX_WAIT_SECONDS = 600;
+/**
+ * Claude Code lets a stdio tool call run far longer, and resets its 30-minute idle limit on progress, so one call can
+ * cover most of a review. Matched on the name the client reports at initialize; any other client keeps the short default.
+ */
+const LONG_WAIT_CLIENTS: Record<string, number> = { 'claude-code': 1500 };
+const MAX_WAIT_SECONDS = 3600;
+/** How often a wait reports progress when the request asked for it, so the client knows the call is alive. */
+const PROGRESS_INTERVAL_MS = 15_000;
 
 const TOOLS = [
   {
     name: 'start_review',
-    description: 'Start a live Reviewer session for a Git repository and return its reviewId and browser URL.',
+    description: 'Join the open review of a Git checkout, or start one, and open it in the user\'s browser. Returns { reviewId, reused, url, browser, activeBatchId, next }. url is null when the review is already open in a connected browser tab. Follow next.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path to the Git repository (defaults to ".")' },
+        new: { type: 'boolean', description: 'Start a new review even if this checkout has an open one (default false)' },
+        openBrowser: { type: 'boolean', description: 'Open the review in the user\'s browser (default true)' },
+      },
+    },
+  },
+  {
+    name: 'list_reviews',
+    description: 'List the open reviews of a Git checkout, newest first, or with all every review this agent joined. Use it after losing context to resume a review instead of starting a new one.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to the Git repository (defaults to ".")' },
+        all: { type: 'boolean', description: 'List reviews of every checkout, closed ones included (default false)' },
+      },
+    },
+  },
+  {
+    name: 'open_review',
+    description: 'Mint a fresh reviewer link for a review and open it in the user\'s browser, for a tab that was closed or lost. Returns { reviewId, url, browser }.',
+    inputSchema: {
+      type: 'object',
+      required: ['reviewId'],
+      properties: {
+        reviewId: { type: 'string', description: 'Review ID from start_review or list_reviews' },
+        openBrowser: { type: 'boolean', description: 'Open the link in the user\'s browser (default true)' },
       },
     },
   },
   {
     name: 'wait_for_feedback',
-    description: 'Wait until the human reviewer clicks "Send to agent" (returns the full batched feedback) or closes the review. Returns { kind: "pending" } after timeoutSeconds: the human is still reviewing, so call it again.',
+    description: 'Wait until the human reviewer clicks "Send to agent" (returns the full batched feedback) or closes the review. Returns { kind: "pending" } after timeoutSeconds: the human is still reviewing, so call it again. Returns { kind: "superseded" } when a newer wait on the same review took over: stop waiting from this call.',
     inputSchema: {
       type: 'object',
       required: ['reviewId'],
@@ -49,7 +89,7 @@ const TOOLS = [
         reviewId: { type: 'string', description: 'Review ID returned by start_review' },
         timeoutSeconds: {
           type: 'number',
-          description: `How long to wait before returning { kind: "pending" }; call again to keep waiting (default ${DEFAULT_WAIT_SECONDS}, at most ${MAX_WAIT_SECONDS})`,
+          description: `How long to wait before returning { kind: "pending" }; call again to keep waiting (default 1500 for Claude Code, ${DEFAULT_WAIT_SECONDS} for other clients; at most ${MAX_WAIT_SECONDS})`,
         },
       },
     },
@@ -90,28 +130,82 @@ function parseReplies(raw: unknown): AgentReplyInput[] {
   });
 }
 
-function waitSeconds(raw: unknown): number {
-  if (raw === undefined) return DEFAULT_WAIT_SECONDS;
+function waitSeconds(raw: unknown, clientName: string | undefined): number {
+  if (raw === undefined) return (clientName !== undefined && LONG_WAIT_CLIENTS[clientName]) || DEFAULT_WAIT_SECONDS;
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) throw new Error('timeoutSeconds must be a positive number');
   return Math.min(raw, MAX_WAIT_SECONDS);
 }
 
 /** Waits for feedback until the call is cancelled or the time is up; then it resolves null. */
 async function waitWithin(client: McpAgentClient, reviewId: string, seconds: number, signal: AbortSignal) {
-  const timer = AbortSignal.timeout(seconds * 1000);
+  const timer = new AbortController();
+  const timeout = setTimeout(() => timer.abort(new Error('Wait timed out')), seconds * 1000);
   try {
-    return await client.wait(reviewId, AbortSignal.any([signal, timer]));
+    return await client.wait(reviewId, AbortSignal.any([signal, timer.signal]));
   } catch (error) {
-    if (timer.aborted && !signal.aborted) return null;
+    if (timer.signal.aborted && !signal.aborted) return null;
     throw error;
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+function optionalBoolean(raw: unknown, name: string, fallback: boolean): boolean {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'boolean') throw new Error(`${name} must be a boolean`);
+  return raw;
+}
+
+function pathArgument(raw: unknown): string {
+  return typeof raw === 'string' && raw.trim() ? raw : '.';
+}
+
+/** What the agent should do after start_review, in one or two short sentences. */
+function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>): string {
+  const steps: string[] = [];
+  if (!joined.url) {
+    steps.push('The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link.');
+  } else if (joined.browser.status === 'opened') {
+    steps.push('The review is open in the user\'s browser.');
+  } else {
+    steps.push('The browser did not open: share url with the user.');
+  }
+  steps.push(joined.activeBatchId
+    ? 'A feedback batch is waiting: call wait_for_feedback to receive it.'
+    : 'Call wait_for_feedback to wait for the reviewer.');
+  return steps.join(' ');
+}
+
+type ProgressToken = string | number;
+
+function progressTokenOf(params: Record<string, unknown>): ProgressToken | undefined {
+  const meta = isRecord(params._meta) ? params._meta : {};
+  const token = meta.progressToken;
+  return typeof token === 'string' || typeof token === 'number' ? token : undefined;
 }
 
 export function createMcpHandler(
   client: McpAgentClient,
   version: string,
   readFeedback: (path: string) => Promise<string> = (p) => readFile(p, 'utf8'),
+  /** Sends a JSON-RPC notification; progress for long waits goes through it. */
+  notify: (message: Record<string, unknown>) => void = () => undefined,
 ) {
+  /** The name the client gave at initialize; it chooses the default wait. */
+  let clientName: string | undefined;
+
+  /** Reports progress every interval until stopped, never after the call was cancelled. */
+  function reportProgress(token: ProgressToken | undefined, signal: AbortSignal): () => void {
+    if (token === undefined) return () => undefined;
+    let progress = 0;
+    const timer = setInterval(() => {
+      if (signal.aborted) return;
+      progress += 1;
+      notify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: token, progress, message: 'Waiting for the reviewer' } });
+    }, PROGRESS_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }
+
   return async function handleMessage(msg: JsonRpcRequest, signal: AbortSignal): Promise<Record<string, unknown> | null> {
     if (!msg.method) return null;
     const hasId = msg.id !== undefined && msg.id !== null;
@@ -121,6 +215,8 @@ export function createMcpHandler(
 
     if (msg.method === 'initialize') {
       const requested = isRecord(msg.params) ? msg.params.protocolVersion : undefined;
+      const info = isRecord(msg.params) && isRecord(msg.params.clientInfo) ? msg.params.clientInfo : {};
+      clientName = typeof info.name === 'string' ? info.name : undefined;
       return ok({
         protocolVersion: typeof requested === 'string' && PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
@@ -138,13 +234,27 @@ export function createMcpHandler(
       try {
         let payload: unknown;
         if (name === 'start_review') {
-          const path = typeof args.path === 'string' && args.path.trim() ? args.path : '.';
           // The agent token stays in the private binding file, as with the CLI; the model only needs the ID and URL.
-          const { reviewId, url } = await client.join(path);
-          payload = { reviewId, url };
+          const joined = await client.join(pathArgument(args.path), {
+            forceNew: optionalBoolean(args.new, 'new', false), open: optionalBoolean(args.openBrowser, 'openBrowser', true),
+          });
+          const { reviewId, reused, url, browser, activeBatchId } = joined;
+          payload = { reviewId, reused, url, browser, activeBatchId, next: nextStep(joined) };
+        } else if (name === 'list_reviews') {
+          payload = { reviews: await client.list({ path: pathArgument(args.path), all: optionalBoolean(args.all, 'all', false) }) };
+        } else if (name === 'open_review') {
+          if (!isNonemptyString(args.reviewId)) throw new Error('reviewId is required');
+          payload = await client.reopen(args.reviewId, { open: optionalBoolean(args.openBrowser, 'openBrowser', true) });
         } else if (name === 'wait_for_feedback') {
           if (!isNonemptyString(args.reviewId)) throw new Error('reviewId is required');
-          const res = await waitWithin(client, args.reviewId, waitSeconds(args.timeoutSeconds), signal);
+          const seconds = waitSeconds(args.timeoutSeconds, clientName);
+          const stop = reportProgress(progressTokenOf(params), signal);
+          let res: Awaited<ReturnType<typeof waitWithin>>;
+          try {
+            res = await waitWithin(client, args.reviewId, seconds, signal);
+          } finally {
+            stop();
+          }
           if (!res) {
             payload = { kind: 'pending', reviewId: args.reviewId, hint: 'No feedback yet. Call wait_for_feedback again to keep waiting.' };
           } else if (res.kind === 'batch') {
@@ -152,6 +262,8 @@ export function createMcpHandler(
             let feedback: unknown = raw;
             try { feedback = JSON.parse(raw); } catch { /* keep raw text */ }
             payload = { kind: 'batch', reviewId: res.reviewId, batchId: res.batchId, revisionId: res.revisionId, feedback };
+          } else if (res.kind === 'superseded') {
+            payload = { ...res, hint: 'A newer wait_for_feedback call on this review took over. Stop waiting here; do not call it again for this wait.' };
           } else {
             payload = res;
           }
@@ -181,11 +293,11 @@ export async function runMcpServer(
   version: string,
   io: { input: Readable; output: Writable } = { input: process.stdin, output: process.stdout },
 ): Promise<void> {
-  const handle = createMcpHandler(client, version);
   const rl = createInterface({ input: io.input, crlfDelay: Infinity });
   const write = (obj: Record<string, unknown>) => {
     io.output.write(`${JSON.stringify(obj)}\n`);
   };
+  const handle = createMcpHandler(client, version, undefined, write);
 
   // Each request in flight, by its ID, so the client can cancel it (a long wait, mostly).
   const inFlight = new Map<string | number, AbortController>();

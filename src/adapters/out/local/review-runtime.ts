@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ReviewerError } from '../../../application/review-errors';
 import type { ReviewOperation, ReviewResult } from '../../../application/review-launch';
+import { createBrowserOpener, type OpenBrowser } from '../os/browser-opener';
 
 type LocalReviewServer = {
   start(port: number): Promise<number>;
@@ -36,13 +36,11 @@ async function alive(port: number): Promise<boolean> {
   }
 }
 
-function openBrowser(url: string) {
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => undefined);
-}
-
-export function createLocalReview({ createApp, assertGitRepo }: {
+export function createLocalReview({ createApp, assertGitRepo, openBrowser = createBrowserOpener({ background: true }) }: {
   createApp: (options: { dataDir: string }) => LocalReviewServer;
   assertGitRepo: (path: string) => Promise<void>;
+  /** Skips headless sessions (SSH, CI, no display) and PRLESS_NO_OPEN; the URL is printed either way. */
+  openBrowser?: OpenBrowser;
 }): ReviewOperation {
   /** Start (or reuse) the Reviewer server and register the repo with it. */
   return async (repoPath, opts = {}) => {
@@ -52,7 +50,7 @@ export function createLocalReview({ createApp, assertGitRepo }: {
     mkdirSync(dataDir, { recursive: true });
     const infoFile = join(dataDir, 'server.json');
     const finish = (r: ReviewResult) => {
-      if (opts.open ?? true) openBrowser(r.url);
+      if (opts.open ?? true) void openBrowser(r.url);
       return r;
     };
     const urlFor = (port: number, id: string) => `http://127.0.0.1:${port}/?repo=${id}`;

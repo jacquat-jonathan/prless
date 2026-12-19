@@ -1,14 +1,18 @@
 import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { AgentJoin, AgentReplyInput, AgentWait } from '../../../contracts/http/agent-contract';
-import { isAgentId, isAgentJoin, isAgentSubmission, isAgentToken, isAgentWait } from '../../../contracts/http/agent-value';
+import type { AgentReplyInput, AgentStatus, AgentWait } from '../../../contracts/http/agent-contract';
+import {
+  isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait,
+} from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 import { writePrivateFile } from '../filesystem/agent-store';
+import type { BrowserOpen, OpenBrowser } from '../os/browser-opener';
 
-type Binding = { reviewId: string; agentToken: string };
+/** What the agent keeps for a review. Bindings written before repoPath was recorded only hold the first two. */
+type Binding = { reviewId: string; agentToken: string; repoId?: string; repoPath?: string; createdAt?: string };
 type ServerInfo = { port: number; pid: number };
 
 async function findServer(dataDir: string): Promise<string | undefined> {
@@ -19,7 +23,7 @@ async function findServer(dataDir: string): Promise<string | undefined> {
     const response = await fetch(`${origin}/api/agent/health`, { signal: AbortSignal.timeout(750) });
     if (!response.ok) return;
     const health = await response.json() as { protocol?: number; pid?: number };
-    if (health.protocol === 1 && health.pid === info.pid) return origin;
+    if (health.protocol === 2 && health.pid === info.pid) return origin;
   } catch {
     // A stale record or an unready server can be replaced.
   }
@@ -82,26 +86,55 @@ async function ensureServer(dataDir: string): Promise<string> {
   throw new Error('Timed out starting the local Reviewer agent server');
 }
 
+class AgentHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function request<T>(
-  origin: string, path: string, body: unknown, valid: (value: unknown) => value is T, token?: string, signal?: AbortSignal,
+  origin: string, method: 'GET' | 'POST', path: string, body: unknown, valid: (value: unknown) => value is T,
+  token?: string, signal?: AbortSignal,
 ): Promise<T> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
   const timeout = AbortSignal.timeout(25_000);
   const response = await fetch(`${origin}/api/agent/reviews${path}`, {
-    method: 'POST', headers, body: JSON.stringify(body),
+    method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   const parsed: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
     const message = isRecord(parsed) && isNonemptyString(parsed.error) ? parsed.error : `Reviewer returned HTTP ${response.status}`;
-    throw new Error(message);
+    throw new AgentHttpError(message, response.status);
   }
   if (!valid(parsed)) throw new Error('Reviewer server returned an invalid agent response');
   return parsed;
 }
 
-export function createAgentClient(configuredDataDir: string) {
+/** Where the browser stands after a join or reopen: the opener's answer, or why it was not asked. */
+export type JoinBrowser = BrowserOpen | { status: 'skipped'; reason: 'reviewer-connected' };
+export type AgentJoinResult = {
+  reviewId: string;
+  /** null when the review is already open in a connected reviewer tab: no new link was minted. */
+  url: string | null;
+  reused: boolean;
+  activeBatchId: string | null;
+  browser: JoinBrowser;
+};
+export type AgentLink = { reviewId: string; url: string; browser: BrowserOpen };
+export type AgentClientDependencies = {
+  /** The canonical top level of the checkout holding a path; throws outside a Git checkout. */
+  checkoutRoot: (path: string) => Promise<string>;
+  openBrowser: OpenBrowser;
+};
+
+function newest(a: AgentStatus, b: AgentStatus): number {
+  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || Date.parse(b.createdAt) - Date.parse(a.createdAt);
+}
+
+export function createAgentClient(configuredDataDir: string, { checkoutRoot, openBrowser }: AgentClientDependencies) {
   const dataDir = resolve(configuredDataDir);
   const directory = join(dataDir, 'agent-bindings');
 
@@ -120,19 +153,113 @@ export function createAgentClient(configuredDataDir: string) {
     return binding;
   }
 
-  return {
-    async join(path: string): Promise<AgentJoin> {
-      const origin = await ensureServer(dataDir);
-      const joined = await request(origin, '', { path: resolve(path) }, isAgentJoin);
-      const reviewUrl = new URL(joined.url);
-      if (reviewUrl.origin !== origin || reviewUrl.searchParams.get('review') !== joined.reviewId) {
-        throw new Error('Reviewer server returned an invalid review URL');
+  /** Every readable binding; a corrupt or foreign file is skipped. */
+  async function bindings(): Promise<Binding[]> {
+    let names: string[];
+    try {
+      names = await readdir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+    const found: Binding[] = [];
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        const value: unknown = JSON.parse(await readFile(join(directory, name), 'utf8'));
+        if (!isRecord(value) || !isAgentId(value.reviewId) || name !== `${value.reviewId}.json` || !isAgentToken(value.agentToken)) continue;
+        found.push({
+          reviewId: value.reviewId, agentToken: value.agentToken,
+          ...(typeof value.repoPath === 'string' ? { repoPath: value.repoPath } : {}),
+        });
+      } catch {
+        // Unreadable: not one of ours, or written by hand.
       }
+    }
+    return found;
+  }
+
+  /** The status of each binding's review, newest first; reviews the server no longer knows or no longer accepts are left out. */
+  async function statuses(origin: string, candidates: Binding[]): Promise<AgentStatus[]> {
+    const found: AgentStatus[] = [];
+    for (const binding of candidates) {
+      try {
+        const status = await request(origin, 'GET', `/${binding.reviewId}/status`, undefined, isAgentStatus, binding.agentToken);
+        if (status.reviewId !== binding.reviewId) throw new Error('Reviewer server returned a different review');
+        found.push(status);
+      } catch (error) {
+        if (error instanceof AgentHttpError && (error.status === 404 || error.status === 403)) continue;
+        throw error;
+      }
+    }
+    return found.sort(newest);
+  }
+
+  async function openReviews(origin: string, root: string): Promise<AgentStatus[]> {
+    const candidates = (await bindings()).filter(binding => binding.repoPath === undefined || binding.repoPath === root);
+    return (await statuses(origin, candidates)).filter(status => !status.closed && status.repoPath === root);
+  }
+
+  function checkLink(origin: string, reviewId: string, url: string) {
+    const reviewUrl = new URL(url);
+    if (reviewUrl.origin !== origin || reviewUrl.searchParams.get('review') !== reviewId) {
+      throw new Error('Reviewer server returned an invalid review URL');
+    }
+  }
+
+  async function mint(origin: string, binding: Binding): Promise<string> {
+    const link = await request(origin, 'POST', `/${binding.reviewId}/reviewer-link`, {}, isAgentReviewerLink, binding.agentToken);
+    if (link.reviewId !== binding.reviewId) throw new Error('Reviewer server returned a different review');
+    checkLink(origin, binding.reviewId, link.url);
+    return link.url;
+  }
+
+  const show = (url: string, open: boolean): Promise<BrowserOpen> =>
+    open ? openBrowser(url) : Promise.resolve({ status: 'skipped', reason: 'disabled' });
+
+  return {
+    /**
+     * Joins the open review of the checkout holding `path`, or starts one. A reused review gets a fresh
+     * link only when no reviewer tab is connected: minting for a live tab would push its token out of the cap.
+     */
+    async join(path: string, { forceNew = false, open = true }: { forceNew?: boolean; open?: boolean } = {}): Promise<AgentJoinResult> {
+      const origin = await ensureServer(dataDir);
+      if (!forceNew) {
+        // Outside a checkout there is nothing to reuse; the server reports the error.
+        const root = await checkoutRoot(resolve(path)).catch(() => undefined);
+        const [current] = root ? await openReviews(origin, root) : [];
+        if (current) {
+          const reused = { reviewId: current.reviewId, reused: true, activeBatchId: current.activeBatchId };
+          if (current.reviewerConnected) {
+            return { ...reused, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' } };
+          }
+          const url = await mint(origin, await bind(current.reviewId));
+          return { ...reused, url, browser: await show(url, open) };
+        }
+      }
+      const joined = await request(origin, 'POST', '', { path: resolve(path) }, isAgentJoin);
+      checkLink(origin, joined.reviewId, joined.url);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await writePrivateFile(join(directory, `${joined.reviewId}.json`), {
         reviewId: joined.reviewId, agentToken: joined.agentToken,
-      });
-      return joined;
+        repoId: joined.repoId, repoPath: joined.repoPath, createdAt: new Date().toISOString(),
+      } satisfies Binding);
+      return { reviewId: joined.reviewId, url: joined.url, reused: false, activeBatchId: null, browser: await show(joined.url, open) };
+    },
+    /** By default the open reviews of the checkout holding `path` (or the current directory); with `all`, every review this agent holds. */
+    async list({ path = '.', all = false }: { path?: string; all?: boolean } = {}): Promise<AgentStatus[]> {
+      const root = all ? undefined : await checkoutRoot(resolve(path));
+      const found = await bindings();
+      if (!found.length) return [];
+      const origin = await ensureServer(dataDir);
+      return root ? openReviews(origin, root) : statuses(origin, found);
+    },
+    /** A fresh reviewer link for a review, always minted, for a tab that was closed or lost. */
+    async reopen(reviewId: string, { open = true }: { open?: boolean } = {}): Promise<AgentLink> {
+      const binding = await bind(reviewId);
+      const origin = await ensureServer(dataDir);
+      const url = await mint(origin, binding);
+      return { reviewId, url, browser: await show(url, open) };
     },
     async wait(reviewId: string, signal: AbortSignal) {
       const { agentToken } = await bind(reviewId);
@@ -140,16 +267,16 @@ export function createAgentClient(configuredDataDir: string) {
       for (;;) {
         let result: AgentWait;
         try {
-          result = await request(origin, `/${reviewId}/wait`, {}, isAgentWait, agentToken, signal);
+          result = await request(origin, 'POST', `/${reviewId}/wait`, {}, isAgentWait, agentToken, signal);
         } catch (error) {
           if (!signal.aborted && error instanceof Error && error.name === 'TimeoutError') continue;
           if (!(error instanceof TypeError) || signal.aborted) throw error;
           origin = await ensureServer(dataDir);
-          result = await request(origin, `/${reviewId}/wait`, {}, isAgentWait, agentToken, signal);
+          result = await request(origin, 'POST', `/${reviewId}/wait`, {}, isAgentWait, agentToken, signal);
         }
         if (result.kind === 'pending') continue;
         if (result.reviewId !== reviewId) throw new Error('Reviewer server returned a different review');
-        if (result.kind === 'closed') return result;
+        if (result.kind === 'closed' || result.kind === 'superseded') return result;
         const feedbackDir = join(dataDir, 'agent-feedback', reviewId);
         await mkdir(feedbackDir, { recursive: true, mode: 0o700 });
         const feedbackPath = join(feedbackDir, `${result.batch.id}.json`);
@@ -160,7 +287,7 @@ export function createAgentClient(configuredDataDir: string) {
     async submit(reviewId: string, batchId: string, replies: AgentReplyInput[]) {
       const { agentToken } = await bind(reviewId);
       const origin = await ensureServer(dataDir);
-      const result = await request(origin, `/${reviewId}/submit`, { batchId, replies }, isAgentSubmission, agentToken);
+      const result = await request(origin, 'POST', `/${reviewId}/submit`, { batchId, replies }, isAgentSubmission, agentToken);
       if (result.reviewId !== reviewId || result.batchId !== batchId) {
         throw new Error('Reviewer server returned a different review or batch');
       }

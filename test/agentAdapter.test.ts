@@ -36,7 +36,7 @@ it('cancels an agent wait when the connection closes and skips writing a respons
     return { kind: 'pending' };
   });
   const routes = createAgentRoutes({
-    reviews, send, registerRepo: async () => 'repo', readBody: async () => ({}),
+    reviews, send, registerRepo: async () => 'repo', checkoutRoot: async path => path, readBody: async () => ({}),
   });
   const server = createServer((request, response) => {
     void routes.protocol(request, response, new URL(request.url!, 'http://localhost')).then(handled.resolve, handled.reject);
