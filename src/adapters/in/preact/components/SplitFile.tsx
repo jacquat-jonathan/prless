@@ -9,7 +9,7 @@ import { useReview } from '../review-context';
 import { CommentBox } from './CommentBox';
 import { CommentThread } from './CommentThread';
 import { FileFrame, RANGE_HINT } from './FileFrame';
-import { LineAction } from './LineAction';
+import { LineAction, LineNumber } from './LineAction';
 import { useHiddenLines } from './HiddenLines';
 import type { ViewedProps } from './DiffView';
 
@@ -20,8 +20,7 @@ function Half({ file, line, side, words }: { file: FileDiff; line?: Line; side: 
   return (
     <div class={`half ${line.kind}${no !== undefined && inDraftRange(ctx.draft, file.path, side, no) ? ' selected' : ''}`}>
       {no !== undefined && <LineAction file={file} side={side} no={no} />}
-      <span class={`no${no !== undefined ? ' clickable' : ''}`} title="Comment on this line (shift-click to extend)"
-        onClick={(e) => no !== undefined && ctx.beginDraft(file, side, no, e.shiftKey)}>{no ?? ''}</span>
+      <LineNumber file={file} side={side} no={no} />
       <span class="sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}</span>
       <code class="code" dangerouslySetInnerHTML={{ __html: markRanges(highlightLine(file.path, line.text.replace(/\r$/, '')), words.get(line) ?? []) || ' ' }} />
     </div>

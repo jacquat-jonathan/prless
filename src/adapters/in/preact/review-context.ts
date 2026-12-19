@@ -28,6 +28,10 @@ export type ReviewCtx = {
   changeStatus(ids: string[], action: CommentStatusAction): Promise<boolean>;
   /** Reads a file's lines to show hidden context; absent where the review cannot (agent snapshots). */
   loadLines?: ((path: string) => Promise<string[] | null>) | null;
+  /** Nothing can be commented on: no "+" buttons, clickable line numbers or file comment button. */
+  readOnly?: boolean;
+  /** Leaves a read-only view for the same file in all changes, where it can be commented on. */
+  openInFull?: (path: string) => void;
 };
 
 export const ReviewContext = createContext<ReviewCtx>(null as unknown as ReviewCtx);

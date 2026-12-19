@@ -6,6 +6,7 @@ import { useReview } from '../review-context';
  *  (startDraft decides how, and explains in the draft's notice when it cannot). */
 export function LineAction({ file, side, no }: { file: FileDiff; side: Side; no: number }) {
   const ctx = useReview();
+  if (ctx.readOnly) return null;
   return (
     <button
       class="line-add"
@@ -15,5 +16,16 @@ export function LineAction({ file, side, no }: { file: FileDiff; side: Side; no:
     >
       +
     </button>
+  );
+}
+
+/** A line number; clicking it comments on the line like the "+" does, except in a read-only view. */
+export function LineNumber({ file, side, no }: { file: FileDiff; side: Side; no: number | undefined }) {
+  const ctx = useReview();
+  if (no === undefined || ctx.readOnly) return <span class="no">{no ?? ''}</span>;
+  return (
+    <span class="no clickable" title="Comment on this line (shift-click to extend)" onClick={(e) => ctx.beginDraft(file, side, no, e.shiftKey)}>
+      {no}
+    </span>
   );
 }

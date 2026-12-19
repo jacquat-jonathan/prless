@@ -1,6 +1,18 @@
 import type { ComponentChildren } from 'preact';
 import { DEFAULT_SETTINGS, FONT_SIZES, TAB_SIZES, type Settings } from '../settings';
 import { Modal } from './Modal';
+import type { NotificationState } from '../notifier';
+
+/** Desktop notification permission as the dialog shows it, and the way to ask for it. */
+export type NotificationsSetting = { state: NotificationState; request: () => void };
+
+/** What desktop notifications do now; the only way to ask for permission is a click here or next to "Waiting for agent". */
+function NotificationLine({ state, request }: NotificationsSetting) {
+  if (state === 'default') return <button class="quiet" onClick={request}>Allow desktop notifications</button>;
+  if (state === 'granted') return <span>Desktop notifications on.</span>;
+  if (state === 'denied') return <span>Blocked by the browser. Allow notifications for this page in the browser's site settings.</span>;
+  return <span>Not available in this browser; the tab title and the page show it instead.</span>;
+}
 
 function Choice<T extends string>(props: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
@@ -30,7 +42,13 @@ function Toggle(props: { label: string; checked: boolean; onChange: (v: boolean)
   return <input type="checkbox" aria-label={props.label} checked={props.checked} onChange={(e) => props.onChange((e.target as HTMLInputElement).checked)} />;
 }
 
-export function SettingsDialog(props: { settings: Settings; onChange: (change: Partial<Settings>) => void; onClose: () => void }) {
+export function SettingsDialog(props: {
+  settings: Settings;
+  onChange: (change: Partial<Settings>) => void;
+  onClose: () => void;
+  /** Given in an agent review, where the agent's answers can be announced. */
+  notifications?: NotificationsSetting;
+}) {
   const { settings: s, onChange } = props;
   return (
     <Modal
@@ -89,6 +107,14 @@ export function SettingsDialog(props: { settings: Settings; onChange: (change: P
       <Row label="Confirm before sending to agent" hint="Off sends all open comments immediately without the modal.">
         <Toggle label="Confirm before sending to agent" checked={s.confirmSendToAgent} onChange={(confirmSendToAgent) => onChange({ confirmSendToAgent })} />
       </Row>
+      {props.notifications && (
+        <Row label="Tell me when the agent answers" hint="While the page is in the background: a mark in the tab title, and a desktop notification once allowed. The page always shows a notice.">
+          <div class="setting-notify">
+            <Toggle label="Tell me when the agent answers" checked={s.notifyOnAnswer} onChange={(notifyOnAnswer) => onChange({ notifyOnAnswer })} />
+            <NotificationLine {...props.notifications} />
+          </div>
+        </Row>
+      )}
     </Modal>
   );
 }

@@ -19,7 +19,8 @@ function isTarget(value: unknown): value is CompareTarget {
     return false;
   }
 }
-const isSha = (value: unknown) => value === null || (typeof value === 'string' && /^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(value));
+const isObjectId = (value: unknown) => typeof value === 'string' && /^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(value);
+const isSha = (value: unknown) => value === null || isObjectId(value);
 function isCommits(value: unknown): value is Commits {
   return isRecord(value) && isSha(value.base) && isSha(value.tip);
 }
@@ -31,14 +32,16 @@ function isClosure(value: unknown): value is Closure {
     && isNullableString(note) && (at === null || (typeof at === 'string' && Number.isFinite(Date.parse(at))));
 }
 
-/** Version 3 added targets, commits, outcomes and summaries; older versions hold none of them. */
+/** Version 3 added targets, commits, snapshot trees, outcomes and summaries; older versions hold none of them. */
 type Schema = { current: boolean };
 
 function isRevision(value: unknown, { current }: Schema): value is Revision {
   return isRecord(value) && isId(value.id) && isNonemptyString(value.branch)
     && typeof value.capturedAt === 'string' && Number.isFinite(Date.parse(value.capturedAt))
     && typeof value.patch === 'string'
-    && (!current || (isTarget(value.target) && (value.commits === undefined || isCommits(value.commits))));
+    && (current
+      ? isTarget(value.target) && (value.commits === undefined || isCommits(value.commits)) && (value.tree === undefined || isObjectId(value.tree))
+      : value.tree === undefined);
 }
 function isReplyInput(value: unknown, { current }: Schema): value is AgentReplyInput {
   return isRecord(value) && isId(value.commentId) && isNonemptyString(value.text)

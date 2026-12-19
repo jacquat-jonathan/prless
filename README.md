@@ -34,6 +34,8 @@ The first run starts a local server on `127.0.0.1:51000` (or the next free port)
 
 `prless` supports interactive review sessions where an AI agent joins your checkout, waits for batched comments, replies inline on each thread, and publishes updated diffs.
 
+After each answer, the changes picker in the sub-bar (or **View changes** on a round, or `d`) shows only what the agent changed during that round, read-only. The page tells you when the agent answers; while the tab is in the background it also marks the tab title, and sends a desktop notification once you allow it (Settings → Review, or **Notify me** while the agent works).
+
 ### MCP Server (Claude Code, OpenCode, etc.)
 
 Start the built-in MCP server with `prless mcp`:
@@ -83,6 +85,7 @@ Press `?` in the app to view all shortcuts, or `⌘K` / `Ctrl+K` for the command
 - `c` — Write a general comment
 - `a` — Reply to a comment
 - `s` — Send open comments to agent
+- `d` — Show the latest round's changes / back to all changes
 - `l` — Switch between Unified (inline word-diff) and Split layout
 - `[` — Toggle file sidebar
 

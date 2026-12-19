@@ -6,6 +6,9 @@ export type DropdownOption = {
   label: string;
   hint?: string;
   badge?: string;
+  /** Listed but not pickable; `title` says why. */
+  disabled?: boolean;
+  title?: string;
 };
 
 export type DropdownGroup = {
@@ -88,6 +91,7 @@ export function Dropdown(props: {
   }, [open]);
 
   const pick = (val: string) => {
+    if (allOptions.find((o) => o.value === val)?.disabled) return;
     setOpen(false);
     onChange(val);
   };
@@ -168,6 +172,8 @@ export function Dropdown(props: {
                         type="button"
                         role="option"
                         aria-selected={isSelected}
+                        disabled={opt.disabled}
+                        title={opt.title}
                         class={`dropdown-option${isSelected ? ' selected' : ''}${isActive ? ' active' : ''}`}
                         onMouseEnter={() => setActiveIndex(idx)}
                         onClick={() => pick(opt.value)}

@@ -1,5 +1,5 @@
 import type { AgentReview, Verdict } from '../../../contracts/http/agent-contract';
-import { isAgentClosure, isAgentPublication, isAgentReview, isAgentTarget } from '../../../contracts/http/agent-value';
+import { isAgentClosure, isAgentPublication, isAgentReview, isAgentRoundChanges, isAgentTarget } from '../../../contracts/http/agent-value';
 import type { NewComment, Query } from '../../../contracts/http/review-contract';
 import { isComment } from '../../../contracts/review-value';
 import { call } from './api';
@@ -50,6 +50,8 @@ export function createAgentClient(reviewId: string, token: string, base: Session
     send: (ids: string[]) => request(`${root}/send`, isAgentPublication, 'POST', { ids }),
     close: (input: { verdict: Verdict; note?: string }) => request(`${root}/close`, isAgentClosure, 'POST', input),
     setTarget: (target: Query) => request(`${root}/target`, isAgentTarget, 'POST', target),
+    /** What the agent changed in one answered round. */
+    round: (batchId: string) => request(`${root}/rounds/${encodeURIComponent(batchId)}`, isAgentRoundChanges),
   };
 }
 export type AgentClient = ReturnType<typeof createAgentClient>;

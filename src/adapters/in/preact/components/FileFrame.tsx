@@ -81,9 +81,16 @@ export function FileFrame(props: { file: FileDiff; index: number; placement: Pla
         <span class="plus">+{file.added}</span>
         <span class="minus">−{file.removed}</span>
         <ChangeBar added={file.added} removed={file.removed} />
-        <button class="icon-button" aria-label="Comment on whole file" title="Comment on whole file" onClick={() => ctx.openTextDraft(draftKey)}>
-          <Icon name="comment" />
-        </button>
+        {!ctx.readOnly && (
+          <button class="icon-button" aria-label="Comment on whole file" title="Comment on whole file" onClick={() => ctx.openTextDraft(draftKey)}>
+            <Icon name="comment" />
+          </button>
+        )}
+        {ctx.openInFull && (
+          <button class="quiet" aria-label={`Open ${file.path} in all changes`} title="Show this file in all changes, where it can be commented on" onClick={() => ctx.openInFull!(file.path)}>
+            Open in all changes
+          </button>
+        )}
         {viewedState && (
           <label class="viewed-toggle">
             <input type="checkbox" checked={viewed} onChange={(e) => viewedState.onViewed(file, (e.target as HTMLInputElement).checked)} />

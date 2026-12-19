@@ -8,7 +8,7 @@ import { useReview } from '../review-context';
 import { CommentBox } from './CommentBox';
 import { CommentThread } from './CommentThread';
 import { FileFrame, RANGE_HINT } from './FileFrame';
-import { LineAction } from './LineAction';
+import { LineAction, LineNumber } from './LineAction';
 import { useHiddenLines } from './HiddenLines';
 import type { ViewedProps } from './DiffView';
 
@@ -59,10 +59,8 @@ function DiffTable({ file, placement }: { file: FileDiff; placement: Placement }
                   ) : (
                     oldNo !== undefined && <LineAction file={file} side="old" no={oldNo} />
                   )}
-                  <span class={`no${oldNo !== undefined ? ' clickable' : ''}`} title="Comment on this line (shift-click to extend)"
-                    onClick={(e) => oldNo !== undefined && ctx.beginDraft(file, 'old', oldNo, e.shiftKey)}>{oldNo ?? ''}</span>
-                  <span class={`no${newNo !== undefined ? ' clickable' : ''}`} title="Comment on this line (shift-click to extend)"
-                    onClick={(e) => newNo !== undefined && ctx.beginDraft(file, 'new', newNo, e.shiftKey)}>{newNo ?? ''}</span>
+                  <LineNumber file={file} side="old" no={oldNo} />
+                  <LineNumber file={file} side="new" no={newNo} />
                   <span class="sign">{item.kind === 'mod' ? '~' : SIGN[item.line.kind]}</span>
                   {item.kind === 'mod' ? (
                     <code class="code">

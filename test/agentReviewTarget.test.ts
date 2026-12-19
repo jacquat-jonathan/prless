@@ -122,6 +122,8 @@ function harness() {
   const service = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
     storage: { load, save },
+    snapshotTree: async () => null,
+    compareTrees: async () => [],
     capture,
     reanchor: (comment: Comment) => comment,
     newId: () => `00000000-0000-4000-8000-${String(identity--).padStart(12, '0')}`,

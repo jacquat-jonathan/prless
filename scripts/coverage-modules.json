@@ -14,6 +14,7 @@
   "diff": [
     "src/adapters/out/git/git.ts",
     "src/adapters/out/git/parse.ts",
+    "src/adapters/out/git/snapshot.ts",
     "src/adapters/in/preact/highlight.ts",
     "src/adapters/in/preact/pairLines.ts",
     "src/adapters/in/preact/components/DiffView.tsx",
@@ -60,7 +61,11 @@
     "src/adapters/in/preact/components/Icon.tsx",
     "src/adapters/in/preact/components/AgentRounds.tsx",
     "src/adapters/in/preact/components/CloseReviewDialog.tsx",
-    "src/adapters/in/preact/components/ClosureNote.tsx"
+    "src/adapters/in/preact/components/ClosureNote.tsx",
+    "src/adapters/in/preact/components/RoundPicker.tsx",
+    "src/adapters/in/preact/components/RoundBody.tsx",
+    "src/adapters/in/preact/components/AnswerBanner.tsx",
+    "src/adapters/in/preact/notifier.ts"
   ],
   "agentReview": [
     "src/application/agent-review.ts",

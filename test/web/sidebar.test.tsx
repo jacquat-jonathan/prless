@@ -136,3 +136,10 @@ it('shows the dragged width live and saves it once, on release', () => {
   expect(onWidth).toHaveBeenCalledOnce();
   expect(onWidth).toHaveBeenCalledWith(360);
 });
+
+it('has no viewed boxes or progress when files cannot be marked as viewed', () => {
+  render(<FileList files={[f('a.ts'), f('src/b.ts')]} comments={[]} viewed={{}} mode="flat" />);
+  expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByText('b.ts')).toBeTruthy();
+});
