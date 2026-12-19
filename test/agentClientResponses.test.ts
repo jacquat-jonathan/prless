@@ -45,6 +45,7 @@ it('refuses wrong-review response identities before writing bindings or feedback
     result = { reviewId: id, agentToken: token, url: `${origin}/?review=${id}`, repoId: 'repo', repoPath: '/repo', ...joinTarget };
     await expect(client.join('/repo')).resolves.toEqual({
       reviewId: id, url: `${origin}/?review=${id}`, reused: false, activeBatchId: null, browser: { status: 'opened' },
+      target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
     });
 
     // The binding now exists: status and link answers are checked as strictly.

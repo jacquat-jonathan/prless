@@ -75,6 +75,7 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(otherReview.reviewId).not.toBe(joined.reviewId);
     expect(joined).toEqual({
       kind: 'joined', reviewId: expect.any(String), reused: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
+      target: { mode: 'uncommitted' }, targetMismatch: false,
     });
     const { reviewId } = joined as { reviewId: string };
     const url = new URL(result.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
@@ -175,11 +176,12 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     daemon = (JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { pid: number }).pid;
     const { reviewId } = JSON.parse(first.stdout) as { reviewId: string };
     expect(first.stdout).not.toContain('http');
-    expect(first.stderr).toMatch(new RegExp(`^Review ${reviewId} \\(new\\): http://127\\.0\\.0\\.1:\\d+/\\S+#reviewer=\\S+\\nBrowser not opened \\(disabled\\)\\. Open the URL above\\.\\n$`));
+    expect(first.stderr).toMatch(new RegExp(`^Review ${reviewId} \\(new\\): http://127\\.0\\.0\\.1:\\d+/\\S+#reviewer=\\S+\\nBrowser not opened \\(disabled\\)\\. Open the URL above\\.\\nComparing uncommitted changes\\.\\n$`));
 
     const again = await run('join');
     expect(JSON.parse(again.stdout)).toEqual({
       kind: 'joined', reviewId, reused: true, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
+      target: { mode: 'uncommitted' }, targetMismatch: false,
     });
     const url = again.stderr.match(/https?:\/\/\S+/)?.[0] ?? '';
     expect(again.stderr).toContain(`Review ${reviewId} (reused): `);
@@ -189,7 +191,7 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     expect((await fetch(new URL(`/api/agent/reviews/${reviewId}`, url), { headers: { authorization: `Bearer ${token}` } })).ok).toBe(true);
     const connected = await run('join');
     expect(JSON.parse(connected.stdout)).toMatchObject({ reviewId, reused: true, browser: { status: 'skipped', reason: 'reviewer-connected' } });
-    expect(connected.stderr).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}\n`);
+    expect(connected.stderr).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}\nComparing uncommitted changes.\n`);
 
     const fresh = JSON.parse((await run('join', '.', '--new', '--no-open')).stdout) as { reviewId: string; reused: boolean };
     expect(fresh.reused).toBe(false);

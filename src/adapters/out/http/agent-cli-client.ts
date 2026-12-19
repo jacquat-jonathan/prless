@@ -3,7 +3,8 @@ import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { AgentReplyInput, AgentStatus, AgentWait } from '../../../contracts/http/agent-contract';
+import type { AgentReplyInput, AgentStatus, AgentWait, CompareTarget } from '../../../contracts/http/agent-contract';
+import { checkTarget, sameTarget } from '../../../domain/agent-review';
 import {
   isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait,
 } from '../../../contracts/http/agent-value';
@@ -122,6 +123,12 @@ export type AgentJoinResult = {
   reused: boolean;
   activeBatchId: string | null;
   browser: JoinBrowser;
+  /** The range the review compares; on reuse it may differ from the one asked for. */
+  target: CompareTarget;
+  /** Whether a target was asked for and the reused review compares another one. */
+  targetMismatch: boolean;
+  /** The branch the review captured last, or HEAD when detached. */
+  branch: string;
 };
 export type AgentLink = { reviewId: string; url: string; browser: BrowserOpen };
 export type AgentClientDependencies = {
@@ -222,14 +229,20 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
      * Joins the open review of the checkout holding `path`, or starts one. A reused review gets a fresh
      * link only when no reviewer tab is connected: minting for a live tab would push its token out of the cap.
      */
-    async join(path: string, { forceNew = false, open = true }: { forceNew?: boolean; open?: boolean } = {}): Promise<AgentJoinResult> {
+    async join(
+      path: string, { forceNew = false, open = true, target }: { forceNew?: boolean; open?: boolean; target?: CompareTarget } = {},
+    ): Promise<AgentJoinResult> {
+      const requested = target && checkTarget(target);
       const origin = await ensureServer(dataDir);
       if (!forceNew) {
         // Outside a checkout there is nothing to reuse; the server reports the error.
         const root = await checkoutRoot(resolve(path)).catch(() => undefined);
         const [current] = root ? await openReviews(origin, root) : [];
         if (current) {
-          const reused = { reviewId: current.reviewId, reused: true, activeBatchId: current.activeBatchId };
+          const reused = {
+            reviewId: current.reviewId, reused: true, activeBatchId: current.activeBatchId, target: current.target,
+            targetMismatch: !!requested && !sameTarget(requested, current.target), branch: current.branch,
+          };
           if (current.reviewerConnected) {
             return { ...reused, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' } };
           }
@@ -237,14 +250,17 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
           return { ...reused, url, browser: await show(url, open) };
         }
       }
-      const joined = await request(origin, 'POST', '', { path: resolve(path) }, isAgentJoin);
+      const joined = await request(origin, 'POST', '', { path: resolve(path), ...(requested ? { target: requested } : {}) }, isAgentJoin);
       checkLink(origin, joined.reviewId, joined.url);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await writePrivateFile(join(directory, `${joined.reviewId}.json`), {
         reviewId: joined.reviewId, agentToken: joined.agentToken,
         repoId: joined.repoId, repoPath: joined.repoPath, createdAt: new Date().toISOString(),
       } satisfies Binding);
-      return { reviewId: joined.reviewId, url: joined.url, reused: false, activeBatchId: null, browser: await show(joined.url, open) };
+      return {
+        reviewId: joined.reviewId, url: joined.url, reused: false, activeBatchId: null, browser: await show(joined.url, open),
+        target: joined.target, targetMismatch: false, branch: joined.branch,
+      };
     },
     /** By default the open reviews of the checkout holding `path` (or the current directory); with `all`, every review this agent holds. */
     async list({ path = '.', all = false }: { path?: string; all?: boolean } = {}): Promise<AgentStatus[]> {

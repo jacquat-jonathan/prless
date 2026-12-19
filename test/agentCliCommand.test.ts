@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createAgentCommand } from '../src/adapters/in/cli/agent-cli';
+import type { CompareTarget } from '../src/domain/types';
 
 const reviewId = '00000000-0000-4000-8000-000000000001';
 const url = `http://127.0.0.1:5000/?repo=r&review=${reviewId}#reviewer=token`;
@@ -11,11 +15,16 @@ let stderr: MockInstance<Log>;
 
 function fakeClient() {
   return {
-    join: vi.fn(async () => ({ reviewId, url: url as string | null, reused: false, activeBatchId: null as string | null, browser: { status: 'opened' } as const })),
+    join: vi.fn(async (_path: string, _options: { forceNew: boolean; open: boolean; target?: CompareTarget }) => ({
+      reviewId, url: url as string | null, reused: false, activeBatchId: null as string | null, browser: { status: 'opened' } as const,
+      target: { mode: 'uncommitted' } as CompareTarget, targetMismatch: false, branch: 'feature',
+    })),
     list: vi.fn(async () => []),
     reopen: vi.fn(async () => ({ reviewId, url, browser: { status: 'failed', reason: 'xdg-open exited with code 3' } as const })),
     wait: vi.fn(async () => ({ kind: 'superseded' as const, reviewId })),
-    submit: vi.fn(),
+    submit: vi.fn(async (_reviewId: string, batchId: string, _replies: unknown) => ({
+      kind: 'submitted' as const, reviewId, batchId, revisionId: 'revision', warning: undefined as string | undefined,
+    })),
   };
 }
 const out = () => stdout.mock.calls.map((call: unknown[]) => String(call[0])).join('\n');
@@ -33,18 +42,22 @@ it('reports a new review opened in the browser', async () => {
   const client = fakeClient();
   await createAgentCommand(client).parseAsync(['join', 'repo'], { from: 'user' });
   expect(client.join).toHaveBeenCalledWith('repo', { forceNew: false, open: true });
-  expect(err()).toBe(`Review ${reviewId} (new): ${url}\nOpened in your browser.`);
-  expect(JSON.parse(out())).toEqual({ kind: 'joined', reviewId, reused: false, activeBatchId: null, browser: { status: 'opened' } });
+  expect(err()).toBe(`Review ${reviewId} (new): ${url}\nOpened in your browser.\nComparing uncommitted changes.`);
+  expect(JSON.parse(out())).toEqual({
+    kind: 'joined', reviewId, reused: false, activeBatchId: null, browser: { status: 'opened' },
+    target: { mode: 'uncommitted' }, targetMismatch: false,
+  });
 });
 
 it('passes --new and --no-open, and says when the review is already open in a connected tab', async () => {
   const client = fakeClient();
   client.join.mockResolvedValueOnce({
     reviewId, url: null, reused: true, activeBatchId: 'batch', browser: { status: 'skipped', reason: 'reviewer-connected' } as never,
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
   });
   await createAgentCommand(client).parseAsync(['join', '--new', '--no-open'], { from: 'user' });
   expect(client.join).toHaveBeenCalledWith('.', { forceNew: true, open: false });
-  expect(err()).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}`);
+  expect(err()).toBe(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}\nComparing uncommitted changes.`);
   expect(JSON.parse(out())).toMatchObject({ reused: true, activeBatchId: 'batch' });
 });
 
@@ -75,4 +88,58 @@ it('lists reviews and reopens one with a fresh link', async () => {
     { kind: 'link', reviewId, browser: { status: 'failed', reason: 'xdg-open exited with code 3' } },
   ]);
   expect(err()).toContain(`Review ${reviewId}: ${url}\nBrowser not opened (xdg-open exited with code 3). Open the URL above.`);
+});
+
+it('starts a branch or stack layer review with --base and --head and says what it compares', async () => {
+  const client = fakeClient();
+  client.join.mockResolvedValueOnce({
+    reviewId, url, reused: false, activeBatchId: null, browser: { status: 'opened' }, target: { mode: 'branch', base: 'main' },
+    targetMismatch: false, branch: 'feature',
+  });
+  await createAgentCommand(client).parseAsync(['join', '.', '--base', 'main', '--no-open'], { from: 'user' });
+  expect(client.join).toHaveBeenLastCalledWith('.', { forceNew: false, open: false, target: { mode: 'branch', base: 'main' } });
+  expect(err()).toContain('Comparing feature against main.');
+  expect(JSON.parse(out())).toMatchObject({ target: { mode: 'branch', base: 'main' }, targetMismatch: false });
+
+  await createAgentCommand(client).parseAsync(['join', '--base', 'layer-1', '--head', 'layer-2'], { from: 'user' });
+  expect(client.join).toHaveBeenLastCalledWith('.', {
+    forceNew: false, open: true, target: { mode: 'branch', base: 'layer-1', head: 'layer-2' },
+  });
+});
+
+it('refuses --head without --base before joining', async () => {
+  const client = fakeClient();
+  const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  await expect(createAgentCommand(client).parseAsync(['join', '--head', 'layer-2'], { from: 'user' })).rejects.toThrow('--head needs --base');
+  expect(write.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('--head needs --base');
+  expect(client.join).not.toHaveBeenCalled();
+});
+
+it('warns when a reused review compares another range than the one asked for', async () => {
+  const client = fakeClient();
+  client.join.mockResolvedValueOnce({
+    reviewId, url, reused: true, activeBatchId: null, browser: { status: 'opened' }, target: { mode: 'uncommitted' },
+    targetMismatch: true, branch: 'feature',
+  });
+  await createAgentCommand(client).parseAsync(['join', '--base', 'main'], { from: 'user' });
+  expect(err()).toContain(`Comparing uncommitted changes.\nReview ${reviewId} compares uncommitted changes, not feature against main. Ask the reviewer to switch it, or pass --new to start another.`);
+  expect(JSON.parse(out())).toMatchObject({ targetMismatch: true, target: { mode: 'uncommitted' } });
+});
+
+it('prints a submit warning on stderr and keeps it in the result', async () => {
+  const client = fakeClient();
+  const replies = join(await mkdtemp(join(tmpdir(), 'prless-agent-replies-')), 'replies.json');
+  await writeFile(replies, '[]');
+  const warning = 'HEAD moved since this batch was sent';
+  client.submit.mockResolvedValue({ kind: 'submitted', reviewId, batchId: 'batch', revisionId: 'revision', warning });
+  await createAgentCommand(client).parseAsync(['submit', reviewId, '--batch', 'batch', '--replies', replies], { from: 'user' });
+  expect(err()).toBe(`Warning: ${warning}`);
+  expect(JSON.parse(out())).toEqual({ kind: 'submitted', reviewId, batchId: 'batch', revisionId: 'revision', warning });
+  stderr.mockClear();
+  await createAgentCommand(client).parseAsync(['submit', reviewId, '--batch', 'batch', '--replies', replies, '--wait'], { from: 'user' });
+  expect(err()).toContain(`Warning: ${warning}`);
+  client.submit.mockResolvedValue({ kind: 'submitted', reviewId, batchId: 'batch', revisionId: 'revision', warning: undefined });
+  stderr.mockClear();
+  await createAgentCommand(client).parseAsync(['submit', reviewId, '--batch', 'batch', '--replies', replies], { from: 'user' });
+  expect(err()).toBe('');
 });

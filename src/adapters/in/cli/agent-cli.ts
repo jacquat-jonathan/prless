@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
-import type { AgentReplyInput } from '../../../domain/agent-review';
+import { describeTarget, type AgentReplyInput } from '../../../domain/agent-review';
+import type { CompareTarget } from '../../../domain/types';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 type AgentWaitResult =
@@ -13,8 +14,9 @@ type AgentWaitResult =
 type Browser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: string };
 
 type AgentClient = {
-  join(path: string, options: { forceNew: boolean; open: boolean }): Promise<{
+  join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget }): Promise<{
     reviewId: string; url: string | null; reused: boolean; activeBatchId: string | null; browser: Browser;
+    target: CompareTarget; targetMismatch: boolean; branch: string;
   }>;
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: Browser }>;
@@ -70,16 +72,21 @@ export function createAgentCommand(client: AgentClient) {
     .helpCommand(false)
     .exitOverride();
 
-  const join = root.command('join')
+  const join: Command = root.command('join')
     .description('Join the open review of the selected Git checkout, or start one, and open it in the browser. The reviewer URL goes to stderr.')
     .argument('[path]', 'Git checkout to review', '.')
     .option('--wait', 'Wait for the first batch or for review closure')
     .option('--new', 'Start a new review even if this checkout has an open one')
     .option('--no-open', 'Print the reviewer URL without opening the browser')
+    .option('--base <branch>', 'Review the branch against this base branch, committed work included; commit your fixes on the branch')
+    .option('--head <ref>', 'With --base, review a stack layer: the commits from base to this ref, without the working tree')
     .showHelpAfterError('Run prless --agent join --help for usage.')
-    .addHelpText('after', '\nA second join on the same checkout returns its open review (reused: true). If a reviewer tab is\nalready connected, no new URL is printed: run prless --agent open REVIEW_ID for a fresh link.\n\nExamples:\n  prless --agent join . --wait\n  prless --agent join . --new --no-open\nOutput: one joined, batch or closed JSON result on stdout.')
-    .action(async (path: string, options: { wait?: boolean; new?: boolean; open: boolean }) => interruptible(async signal => {
-      const joined = await client.join(path, { forceNew: options.new ?? false, open: options.open });
+    .addHelpText('after', '\nA second join on the same checkout returns its open review (reused: true). If a reviewer tab is\nalready connected, no new URL is printed: run prless --agent open REVIEW_ID for a fresh link.\n\nExamples:\n  prless --agent join . --wait\n  prless --agent join . --base main\n  prless --agent join . --new --no-open\nWithout --base the review shows uncommitted changes only: do not commit while it is open.\nOutput: one joined, batch or closed JSON result on stdout.')
+    .action(async (path: string, options: { wait?: boolean; new?: boolean; open: boolean; base?: string; head?: string }) => interruptible(async signal => {
+      if (options.head !== undefined && options.base === undefined) join.error('--head needs --base');
+      const target: CompareTarget | undefined = options.base === undefined ? undefined
+        : { mode: 'branch', base: options.base, ...(options.head === undefined ? {} : { head: options.head }) };
+      const joined = await client.join(path, { forceNew: options.new ?? false, open: options.open, ...(target ? { target } : {}) });
       const { reviewId, url, reused, activeBatchId, browser } = joined;
       if (url) {
         console.error(`Review ${reviewId} (${reused ? 'reused' : 'new'}): ${url}`);
@@ -87,9 +94,13 @@ export function createAgentCommand(client: AgentClient) {
       } else {
         console.error(`Review ${reviewId} (reused) is already open in your browser. For a fresh link run: prless --agent open ${reviewId}`);
       }
+      console.error(`Comparing ${describeTarget(joined.target, joined.branch)}.`);
+      if (joined.targetMismatch && target) {
+        console.error(`Review ${reviewId} compares ${describeTarget(joined.target, joined.branch)}, not ${describeTarget(target, joined.branch)}. Ask the reviewer to switch it, or pass --new to start another.`);
+      }
       signal.throwIfAborted();
       if (options.wait) await printWait(client, reviewId, signal);
-      else print({ kind: 'joined', reviewId, reused, activeBatchId, browser });
+      else print({ kind: 'joined', reviewId, reused, activeBatchId, browser, target: joined.target, targetMismatch: joined.targetMismatch });
     }));
 
   const list = root.command('list')
@@ -134,6 +145,7 @@ export function createAgentCommand(client: AgentClient) {
     .addHelpText('after', '\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
     .action(async (reviewId: string, options: { batch: string; replies: string; wait?: boolean }) => interruptible(async signal => {
       const submitted = await client.submit(reviewId, options.batch, await repliesFrom(options.replies));
+      if (submitted.warning) console.error(`Warning: ${submitted.warning}`);
       if (options.wait) {
         console.error(`Submitted batch ${submitted.batchId} at revision ${submitted.revisionId}.`);
         signal.throwIfAborted();
