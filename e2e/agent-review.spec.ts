@@ -140,3 +140,62 @@ test('reviewer reopens a lost review', async ({ page, context }) => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('agent reviews a branch, commits a fix, and the reviewer sees it', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dir = await mkdtemp(join(tmpdir(), 'reviewer-agent-branch-'));
+  const repo = join(dir, 'repo'); const data = join(dir, 'data');
+  let daemon: number | undefined;
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+    git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Reviewer Test'); git('config', 'user.email', 'test@example.test');
+    await writeFile(join(repo, 'example.txt'), 'original\n'); git('add', '.'); git('commit', '-qm', 'Initial');
+    git('checkout', '-qb', 'feature');
+    await writeFile(join(repo, 'helper.txt'), 'old helper name\n'); git('add', '.'); git('commit', '-qm', 'Add the helper');
+    const env = { ...process.env, PRLESS_DATA_DIR: data, PRLESS_NO_OPEN: '1' };
+    const run = (...args: string[]) => execute(binary, ['--agent', ...args], { cwd: repo, env, timeout: 15_000 });
+
+    const joined = await run('join', '.', '--base', 'main');
+    const { reviewId, target } = JSON.parse(joined.stdout) as { reviewId: string; target: unknown };
+    expect(target).toEqual({ mode: 'branch', base: 'main' });
+    expect(joined.stderr).toContain('Comparing feature against main.');
+    daemon = (JSON.parse(await readFile(join(data, 'server.json'), 'utf8')) as { pid: number }).pid;
+    await page.goto(joined.stderr.match(/https?:\/\/\S+/)![0]);
+
+    // The committed line of the branch is in the review, and the compare bar shows the branch against main.
+    await expect(page.locator('.row .code', { hasText: 'old helper name' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Branch vs base' })).toHaveClass(/\bon\b/);
+    await expect(page.getByRole('combobox', { name: 'Base' })).toHaveText('main');
+    await page.getByRole('button', { name: 'Comment on new line 1' }).click();
+    await page.locator('textarea').fill('Rename the helper');
+    await page.getByRole('button', { name: 'Add comment' }).click();
+    await expect(page.getByRole('button', { name: 'Send to agent (1)' })).toBeEnabled();
+    await page.getByRole('button', { name: 'Send to agent (1)' }).click();
+    await page.getByRole('button', { name: 'Send batch (1)' }).click();
+    await expect(page.getByText(/waiting for agent/i)).toBeVisible();
+    // While the agent works on the batch the range cannot change.
+    await expect(page.getByRole('button', { name: 'Uncommitted vs HEAD' })).toBeDisabled();
+
+    const batch = JSON.parse((await run('wait', reviewId)).stdout) as { batchId: string; feedbackPath: string };
+    const feedback = JSON.parse(await readFile(batch.feedbackPath, 'utf8')) as { comments: { id: string; text: string }[] };
+    expect(feedback.comments.map((c) => c.text)).toEqual(['Rename the helper']);
+
+    // The agent commits its fix on the branch under review: the branch diff keeps it.
+    await writeFile(join(repo, 'helper.txt'), 'new helper name\n'); git('commit', '-qam', 'Rename the helper');
+    const replies = join(dir, 'replies.json');
+    await writeFile(replies, JSON.stringify([{ commentId: feedback.comments[0].id, text: 'Renamed' }]));
+    const submitted = await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
+    expect(JSON.parse(submitted.stdout)).not.toHaveProperty('warning');
+    await expect(page.getByText('Renamed', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.row .code', { hasText: 'new helper name' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Uncommitted vs HEAD' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Branch vs base' })).toBeEnabled();
+  } finally {
+    if (daemon) {
+      try { process.kill(daemon, 'SIGTERM'); } catch { /* already stopped */ }
+      await expect.poll(async () => { try { await readFile(join(data, 'server.json')); return true; } catch { return false; } }).toBe(false);
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});

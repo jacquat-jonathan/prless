@@ -17,11 +17,11 @@ When connected via `prless mcp`, the agent gets five tools. Each returns its res
 
 | Tool | Purpose |
 |---|---|
-| `start_review({ path?, new?, openBrowser? })` | Joins the open review of the Git checkout at `path` (default `"."`), or starts one, and opens it in your browser. Returns `{ reviewId, reused, url, browser, activeBatchId, next }`. `reused` is `true` when an open review of the same checkout was found; `new: true` always starts a new one. `url` is `null` when the review is already open in a connected browser tab (see below). `browser` is `{ status: "opened" }`, `{ status: "skipped", reason }` or `{ status: "failed", reason }`. `activeBatchId` names a batch that is already waiting. `next` is a short hint for the agent. `openBrowser: false` only returns the URL. |
-| `list_reviews({ path?, all? })` | Lists the open reviews of the checkout at `path` (default `"."`), newest first, as `{ reviews }`. With `all: true` it lists every review this agent joined, in any checkout, closed ones included. Each review is `{ reviewId, repoId, repoPath, branch, createdAt, updatedAt, closed, activeBatchId, batchDelivered, rounds, openComments, reviewerConnected }`. |
+| `start_review({ path?, new?, openBrowser?, base?, head? })` | Joins the open review of the Git checkout at `path` (default `"."`), or starts one, and opens it in your browser. Without `base` the review compares uncommitted changes; with `base` it compares the branch (or `head`) with that base (see [Reviewing a branch or a stack](#reviewing-a-branch-or-a-stack)). Returns `{ reviewId, reused, url, browser, activeBatchId, target, next }`. `reused` is `true` when an open review of the same checkout was found; `new: true` always starts a new one. `url` is `null` when the review is already open in a connected browser tab (see below). `browser` is `{ status: "opened" }`, `{ status: "skipped", reason }` or `{ status: "failed", reason }`. `activeBatchId` names a batch that is already waiting. `next` is a short hint for the agent. `openBrowser: false` only returns the URL. |
+| `list_reviews({ path?, all? })` | Lists the open reviews of the checkout at `path` (default `"."`), newest first, as `{ reviews }`. With `all: true` it lists every review this agent joined, in any checkout, closed ones included. Each review is `{ reviewId, repoId, repoPath, branch, createdAt, updatedAt, closed, target, activeBatchId, batchDelivered, rounds, openComments, reviewerConnected }`. |
 | `open_review({ reviewId, openBrowser? })` | Mints a fresh reviewer link for a review and opens it, for a tab that was closed or lost. Returns `{ reviewId, url, browser }`. |
 | `wait_for_feedback({ reviewId, timeoutSeconds? })` | Waits until you click **Send to agent** or close the review. Returns `{ kind: "batch", reviewId, batchId, revisionId, feedback }`, where `feedback` is the batch with its `comments` inline, or `{ kind: "closed", reviewId }`. After `timeoutSeconds` it returns `{ kind: "pending", reviewId, hint }`, and the agent calls it again. If another wait on the same review starts, the earlier one returns `{ kind: "superseded", reviewId, hint }` without feedback, and the agent stops that wait. |
-| `submit_replies({ reviewId, batchId, replies })` | Captures the updated checkout and publishes the replies, an array of `{ commentId, text }` (may be empty to publish code changes only). Returns `{ kind: "submitted", reviewId, batchId, revisionId }`. |
+| `submit_replies({ reviewId, batchId, replies })` | Captures the updated checkout and publishes the replies, an array of `{ commentId, text }` (may be empty to publish code changes only). Returns `{ kind: "submitted", reviewId, batchId, revisionId }`, plus a `warning` when the agent's commits are not in the diff (see below). |
 
 The agent token that authorizes these calls stays in a private file in the prless data directory; the tools never return it to the model.
 
@@ -30,6 +30,22 @@ The agent token that authorizes these calls stays in a private file in the prles
 A second `start_review` (or `prless --agent join`) on the same checkout returns its open review instead of a new one, so an agent that lost its context does not leave you with two tabs. "Same checkout" means the repository top level with symlinks resolved: a subdirectory joins the review of its top level, and two Git worktrees are two checkouts. A closed review is never reused; among several open ones the most recently updated wins.
 
 When a reused review has no reviewer tab connected, the agent gets a fresh link and the browser opens it. When a tab asked for the review in the last 90 seconds, no new link is minted and nothing opens: `url` is `null` and the review is already in your browser. If you closed that tab, ask the agent to call `open_review` (or run `prless --agent open <review-id>`). Each review keeps its ten newest reviewer links; an older tab then shows how to get a fresh one.
+
+### Reviewing a branch or a stack
+
+Each review compares one range of the checkout, its **target**:
+
+| Target | What the diff shows | Where the agent puts its fixes |
+|---|---|---|
+| `{ mode: "uncommitted" }` (the default) | Uncommitted changes against `HEAD` | In the working tree. Do not commit: a commit leaves the diff. |
+| `{ mode: "branch", base }` (`base` given) | The checked-out branch against `base`, working tree included | Commit on the branch under review, or leave them in the working tree. |
+| `{ mode: "branch", base, head }` (a stack layer) | The commits of `head` against `base` only | Commit on `head`. Working-tree edits do not show. |
+
+The agent sets the target when it starts the review (`start_review({ base: "main" })` or `prless --agent join . --base main`). Joining an open review with a different target keeps the review's target, and the result says so: ask the reviewer to switch it, or start another review with `new: true` (`--new`). In the page the reviewer changes the target with the compare bar or the stack bar between rounds; while a batch is out, or once the review is closed, those controls are locked. The target is pinned on each batch, so a submit captures the same range the reviewer sent.
+
+When the agent commits in an uncommitted review, its commits drop out of the diff. `submit_replies` (and `prless --agent submit`) still publish the replies, and return a `warning` that says so; tell the user, who can switch the review to compare the branch with its base.
+
+If the base or head branch is deleted or renamed while a review compares it, the diff cannot be read: sending a batch fails in the page and a submit fails with Git's message. Recreate the branch, or close the review and start another.
 
 ### Opening the browser
 
@@ -153,7 +169,7 @@ prless --agent wait <review-id>
 prless --agent submit <review-id> --batch <batch-id> --replies replies.json --wait
 ```
 
-`join` options: `--new` starts a new review even if the checkout has an open one; `--no-open` prints the URL without opening the browser. When the review is reused and a reviewer tab is already connected, stderr says `Review <review-id> (reused) is already open in your browser. For a fresh link run: prless --agent open <review-id>`, and no URL is printed.
+`join` options: `--base <branch>` compares the checked-out branch with `<branch>` instead of the uncommitted changes, and `--head <ref>` (with `--base`) compares that branch instead of the checked-out one; stderr then says what the review compares, for example `Comparing feature against main.`. `--new` starts a new review even if the checkout has an open one; `--no-open` prints the URL without opening the browser. When the review is reused and a reviewer tab is already connected, stderr says `Review <review-id> (reused) is already open in your browser. For a fresh link run: prless --agent open <review-id>`, and no URL is printed.
 
 To find a review again, or get a fresh link after the tab was closed:
 
@@ -170,6 +186,6 @@ prless --agent open <review-id> [--no-open]
 
 A batch result is `{"kind":"batch","reviewId":"...","batchId":"...","revisionId":"...","feedbackPath":"..."}`; read the comments from the JSON file at `feedbackPath`. The CLI wait has no time limit: it returns only on a batch or when you close the review. If another wait on the same review starts, the earlier one prints `{"kind":"superseded","reviewId":"..."}` and exits with status 0: stop that wait.
 
-`--replies` takes a file holding a JSON array of `{ "commentId": "...", "text": "..." }`; use `[]` to publish code changes without replies. Without `--wait`, `submit` prints `{"kind":"submitted","reviewId":"...","batchId":"...","revisionId":"..."}`; with `--wait` it reports the submission on stderr and prints the next batch or closed result on stdout.
+`--replies` takes a file holding a JSON array of `{ "commentId": "...", "text": "..." }`; use `[]` to publish code changes without replies. Without `--wait`, `submit` prints `{"kind":"submitted","reviewId":"...","batchId":"...","revisionId":"..."}`; with `--wait` it reports the submission on stderr and prints the next batch or closed result on stdout. When the agent's commits are not in the diff (an uncommitted review whose `HEAD` moved), the result carries a `warning` and stderr prints `Warning: <warning>`.
 
 Run `prless --agent --help`, or `--help` on a subcommand, for the full options.
