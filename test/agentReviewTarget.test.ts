@@ -121,7 +121,8 @@ function harness() {
   const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
   const service = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load, save, list: async () => [] },
+    storage: { load, save, list: async () => [], summaries: async () => [] },
+    notesEnabled: () => false,
     snapshotTree: async () => null,
     compareTrees: async () => [],
     capture,
@@ -142,7 +143,7 @@ describe('the compare target of a review', () => {
     const setup = harness();
     const joined = await setup.service.join('repo', '/repo', { mode: 'branch', base: ' main ' });
     expect(joined).toEqual({
-      reviewId: expect.any(String), agentToken: 'token-1', reviewerToken: 'token-2', target: branch, branch: 'feature',
+      reviewId: expect.any(String), agentToken: 'token-1', reviewerToken: 'token-2', target: branch, branch: 'feature', notesWanted: false,
     });
     expect(setup.capture).toHaveBeenCalledExactlyOnceWith('/repo', branch);
     const stored = setup.data.get(joined.reviewId)!;

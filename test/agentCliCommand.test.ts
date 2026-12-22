@@ -17,7 +17,7 @@ function fakeClient() {
   return {
     join: vi.fn(async (_path: string, _options: { forceNew: boolean; open: boolean; target?: CompareTarget; invite?: string }) => ({
       reviewId, url: url as string | null, reused: false, invited: false, activeBatchId: null as string | null, browser: { status: 'opened' } as const,
-      target: { mode: 'uncommitted' } as CompareTarget, targetMismatch: false, branch: 'feature',
+      target: { mode: 'uncommitted' } as CompareTarget, targetMismatch: false, branch: 'feature', notesWanted: false,
     })),
     list: vi.fn(async () => []),
     reopen: vi.fn(async () => ({ reviewId, url, browser: { status: 'failed', reason: 'xdg-open exited with code 3' } as const })),
@@ -26,6 +26,7 @@ function fakeClient() {
       kind: 'closed' as const, reviewId, closedBy: 'agent' as 'agent' | 'reviewer', verdict: null as 'approved' | 'approved-commit' | 'dismissed' | null,
       note: (note ?? null) as string | null,
     })),
+    note: vi.fn(async (_reviewId: string, notes: unknown[]) => ({ added: notes.length })),
     submit: vi.fn(async (_reviewId: string, batchId: string, _replies: unknown) => ({
       kind: 'submitted' as const, reviewId, batchId, revisionId: 'revision', warning: undefined as string | undefined,
     })),
@@ -49,7 +50,7 @@ it('reports a new review opened in the browser', async () => {
   expect(err()).toBe(`Review ${reviewId} (new): ${url}\nOpened in your browser.\nComparing uncommitted changes.`);
   expect(JSON.parse(out())).toEqual({
     kind: 'joined', reviewId, reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' },
-    target: { mode: 'uncommitted' }, targetMismatch: false,
+    target: { mode: 'uncommitted' }, targetMismatch: false, notesWanted: false,
   });
 });
 
@@ -57,7 +58,7 @@ it('passes --new and --no-open, and says when the review is already open in a co
   const client = fakeClient();
   client.join.mockResolvedValueOnce({
     reviewId, url: null, reused: true, invited: false, activeBatchId: 'batch', browser: { status: 'skipped', reason: 'reviewer-connected' } as never,
-    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   await createAgentCommand(client).parseAsync(['join', '--new', '--no-open'], { from: 'user' });
   expect(client.join).toHaveBeenCalledWith('.', { forceNew: true, open: false });
@@ -98,7 +99,7 @@ it('starts a branch or stack layer review with --base and --head and says what i
   const client = fakeClient();
   client.join.mockResolvedValueOnce({
     reviewId, url, reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' }, target: { mode: 'branch', base: 'main' },
-    targetMismatch: false, branch: 'feature',
+    targetMismatch: false, branch: 'feature', notesWanted: false,
   });
   await createAgentCommand(client).parseAsync(['join', '.', '--base', 'main', '--no-open'], { from: 'user' });
   expect(client.join).toHaveBeenLastCalledWith('.', { forceNew: false, open: false, target: { mode: 'branch', base: 'main' } });
@@ -123,7 +124,7 @@ it('warns when a reused review compares another range than the one asked for', a
   const client = fakeClient();
   client.join.mockResolvedValueOnce({
     reviewId, url, reused: true, invited: false, activeBatchId: null, browser: { status: 'opened' }, target: { mode: 'uncommitted' },
-    targetMismatch: true, branch: 'feature',
+    targetMismatch: true, branch: 'feature', notesWanted: false,
   });
   await createAgentCommand(client).parseAsync(['join', '--base', 'main'], { from: 'user' });
   expect(err()).toContain(`Comparing uncommitted changes.\nReview ${reviewId} compares uncommitted changes, not feature against main. Ask the reviewer to switch it, or pass --new to start another.`);
@@ -236,7 +237,7 @@ it('joins a review by its invitation and says so', async () => {
   const client = fakeClient();
   client.join.mockResolvedValueOnce({
     reviewId, url: null, reused: true, invited: true, activeBatchId: 'batch', browser: { status: 'skipped', reason: 'reviewer-connected' } as never,
-    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   await createAgentCommand(client).parseAsync(['join', 'repo', '--invite', invitation], { from: 'user' });
   expect(client.join).toHaveBeenCalledWith('repo', { forceNew: false, open: true, invite: invitation });
@@ -244,14 +245,14 @@ it('joins a review by its invitation and says so', async () => {
   expect(err()).not.toContain('c'.repeat(43));
   expect(JSON.parse(out())).toEqual({
     kind: 'joined', reviewId, reused: true, invited: true, activeBatchId: 'batch',
-    browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false,
+    browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false, notesWanted: false,
   });
 
   stdout.mockClear();
   stderr.mockClear();
   client.join.mockResolvedValueOnce({
     reviewId, url, reused: true, invited: true, activeBatchId: null, browser: { status: 'opened' },
-    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   await createAgentCommand(client).parseAsync(['join', '--invite', invitation, '--no-open'], { from: 'user' });
   expect(client.join).toHaveBeenLastCalledWith('.', { forceNew: false, open: false, invite: invitation });

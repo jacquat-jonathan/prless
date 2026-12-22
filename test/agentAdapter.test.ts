@@ -19,7 +19,8 @@ function deferred() {
 it('cancels an agent wait when the connection closes and skips writing a response', async () => {
   const reviews = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load: async () => undefined, save: async () => undefined, list: async () => [] },
+    storage: { load: async () => undefined, save: async () => undefined, list: async () => [], summaries: async () => [] },
+    notesEnabled: () => false,
     snapshotTree: async () => null,
     compareTrees: async () => [],
     async capture() { return { patch: '', branch: 'main', files: [], commits: { base: null, tip: null } }; },
@@ -39,7 +40,7 @@ it('cancels an agent wait when the connection closes and skips writing a respons
   });
   const routes = createAgentRoutes({
     key: null, requireKey: () => undefined,
-    reviews, send, registerRepo: async () => 'repo', checkoutRoot: async path => path, readBody: async () => ({}),
+    reviews, pageOpen: () => false, readImage: async () => null, send, registerRepo: async () => 'repo', checkoutRoot: async path => path, readBody: async () => ({}),
   });
   const server = createServer((request, response) => {
     void routes.protocol(request, response, new URL(request.url!, 'http://localhost')).then(handled.resolve, handled.reject);

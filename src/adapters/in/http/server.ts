@@ -7,15 +7,19 @@ import type { AddressInfo } from 'node:net';
 import { extname, join, resolve, sep } from 'node:path';
 import { ReviewerError, ReviewStorageError, AgentStorageError } from '../../../application/review-errors';
 import type { createReviewUseCases } from '../../../application/review';
-import type { Query, RepoInfo, RepositoryRegistry } from '../../../application/review-model';
+import type { Preferences, Query, RepoInfo, RepositoryRegistry } from '../../../application/review-model';
 import type { ReviewErrorResponse } from '../../../contracts/http/review-contract';
 import type { CommentStatusAction } from '../../../domain/comment';
 import type { CommentStatus } from '../../../domain/types';
-import { decodeCommentInput, isNonemptyString, isRecord } from '../../../contracts/review-value';
+import { decodeCommentInput, isCommentLabel, isNonemptyString, isRecord } from '../../../contracts/review-value';
 import type { createSubscriptions } from './subscriptions';
 import type { createAgentReviews } from '../../../application/agent-review';
 import { AgentReviewError } from '../../../domain/agent-review';
 import { createAgentRoutes } from './agent-routes';
+import { imageOf } from './image-query';
+import { createPresence } from './presence';
+import { createWorkspaceRoutes } from './workspace-routes';
+import type { createHistory } from '../../../application/history';
 import { KEY_HEADER } from '../../out/filesystem/server-key';
 
 const statusActions = {
@@ -59,7 +63,7 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon',
 };
 
-export function createHttpServer({ webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, key, pickFolder = null }: {
+export function createHttpServer({ webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, key, history, preferences, pickFolder = null }: {
   webDir: string;
   reviews: ReturnType<typeof createReviewUseCases>;
   registry: RepositoryRegistry;
@@ -67,6 +71,8 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
   agentReviews: ReturnType<typeof createAgentReviews>;
   /** The canonical top level of the checkout holding a path; an agent review belongs to one checkout. */
   checkoutRoot: (path: string) => Promise<string>;
+  history: ReturnType<typeof createHistory>;
+  preferences: { read: () => Preferences; write: (preferences: Preferences) => Preferences };
   /** What every request outside a review's own routes must carry; null lets anyone in, for tests only. */
   key: string | null;
   /** The native folder dialog for adding a repository; null where the platform has none. */
@@ -121,9 +127,20 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
     throw new HttpError(403, 'This page has no valid key for the prless server. Run prless in a repository for a fresh link.', 'key_required');
   }
 
+  const presence = createPresence();
+  const workspaceRoutes = createWorkspaceRoutes({
+    registry, agentReviews, history, preferences, presence, readBody, send,
+    invalid: (message, status = 400, code) => new HttpError(status, message, code),
+  });
   const agentRoutes = createAgentRoutes({
     key,
     requireKey,
+    pageOpen: presence.anyOpen,
+    readImage: (id, target, path, side) => {
+      const repo = registry.get(id);
+      if (!repo) throw new HttpError(404, `Unknown repo "${id}"`, 'not_found');
+      return reviews.readImage(repo.path, target, path, side);
+    },
     reviews: agentReviews,
     registerRepo: (path: string) => registry.register(path),
     checkoutRoot,
@@ -181,6 +198,8 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
     // The browser's EventSource cannot send a header, so the event stream takes the key from its address.
     if (!reviewRoute) requireKey(req, m?.[2] === 'events' ? url.searchParams.get('key') ?? undefined : undefined);
 
+    if (await workspaceRoutes(req, res, url)) return;
+
     if (pathname === '/api/repos/pick' && method === 'POST') {
       if (!pickFolder) throw new HttpError(501, 'Folder picker is only supported on macOS', 'not_implemented');
       let picked: string | null;
@@ -225,6 +244,16 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
 
     const query = queryFor(url);
     if (rest === 'diff' && method === 'GET') return send(res, 200, await reviews.readReview(repo.path, query));
+    if (rest === 'commits' && method === 'GET') return send(res, 200, await reviews.listCommits(repo.path, query));
+    if (rest === 'image' && method === 'GET') {
+      const { path, side } = imageOf(url.searchParams);
+      return send(res, 200, await reviews.readImage(repo.path, query, path, side));
+    }
+    if (rest === 'since' && method === 'GET') return send(res, 200, await reviews.changesSince(repo.path, query));
+    if (rest === 'looked-at' && method === 'POST') {
+      await readBody(req);
+      return send(res, 200, await reviews.markLookedAt(repo.path, query));
+    }
     if (rest === 'agent-review' && method === 'POST') {
       // No token, like every classic route: this creates a new review and hands out credentials for it alone.
       await readBody(req);
@@ -250,9 +279,10 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
     }
     const comment = /^comments\/([^/]+)$/.exec(rest);
     if (comment && method === 'PATCH') {
-      const { text } = await readBody(req);
+      const { text, label } = await readBody(req);
       if (typeof text !== 'string') throw new HttpError(400, 'A comment edit needs text');
-      const results = await reviews.changeComments(repo.path, query, [comment[1]], { type: 'edit', text });
+      if (label != null && !isCommentLabel(label)) throw new HttpError(400, 'Unknown comment label');
+      const results = await reviews.changeComments(repo.path, query, [comment[1]], { type: 'edit', text, label });
       const result = results.get(comment[1]);
       return send(res, 200, result && 'comment' in result ? result.comment : null);
     }

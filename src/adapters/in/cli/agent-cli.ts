@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import type { AgentStatus, AgentSubmission, AgentSubmissionInput } from '../../../application/agent-review';
-import { describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
-import type { CompareTarget, Verdict } from '../../../domain/types';
+import { areChecks, describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
+import type { AgentNoteInput } from '../../../domain/notes';
+import type { Check, CompareTarget, Verdict } from '../../../domain/types';
+import { decodeNotes } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 type AgentWaitResult =
@@ -16,12 +18,13 @@ type Browser = { status: 'opened' } | { status: 'skipped' | 'failed'; reason: st
 type AgentClient = {
   join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget; invite?: string }): Promise<{
     reviewId: string; url: string | null; reused: boolean; invited: boolean; activeBatchId: string | null; browser: Browser;
-    target: CompareTarget; targetMismatch: boolean; branch: string;
+    target: CompareTarget; targetMismatch: boolean; branch: string; notesWanted: boolean;
   }>;
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: Browser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<AgentWaitResult>;
-  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
+  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string, checks?: Check[]): Promise<AgentSubmission>;
+  note(reviewId: string, notes: AgentNoteInput[]): Promise<{ added: number }>;
   close(reviewId: string, note?: string): Promise<ClosedResult>;
 };
 
@@ -44,6 +47,7 @@ function print(value: unknown) {
 /** stdout carries one JSON result; the reviewer URL and the browser outcome go to stderr, for the human. */
 function reportBrowser(browser: Browser) {
   if (browser.status === 'opened') console.error('Opened in your browser.');
+  else if (browser.reason === 'page-open') console.error('Shown in the prless page that is open in your browser.');
   else console.error(`Browser not opened (${browser.reason}). Open the URL above.`);
 }
 
@@ -54,13 +58,15 @@ async function printWait(client: AgentClient, reviewId: string, signal: AbortSig
   print(result);
 }
 
-/** A replies file holds the old bare array of replies, or `{ replies, summary? }`. */
+/** A replies file holds the old bare array of replies, or `{ replies, summary?, checks? }`. */
 async function repliesFrom(file: string): Promise<AgentSubmissionInput> {
   const value: unknown = JSON.parse(await readFile(file, 'utf8'));
-  const input = Array.isArray(value) ? { replies: value, summary: undefined } : isRecord(value) ? value : {};
+  const input = Array.isArray(value) ? { replies: value, summary: undefined, checks: undefined } : isRecord(value) ? value : {};
   if (!Array.isArray(input.replies) || (input.summary !== undefined && typeof input.summary !== 'string')) {
     throw new Error('Reply file must contain an array of replies or an object with replies and an optional summary');
   }
+  const { checks } = input;
+  if (checks !== undefined && !areChecks(checks)) throw new Error('checks must be at most 20 { name, status, detail? }, status passed, failed or skipped');
   const replies = input.replies.map((entry: unknown) => {
     if (!isRecord(entry) || !isNonemptyString(entry.commentId) || typeof entry.text !== 'string' || !entry.text.trim()) {
       throw new Error('Each reply must provide a commentId and nonempty text');
@@ -69,7 +75,13 @@ async function repliesFrom(file: string): Promise<AgentSubmissionInput> {
     if (outcome !== undefined && !isReplyOutcome(outcome)) throw new Error('outcome must be fixed, wont-fix or question');
     return { commentId: entry.commentId, text: entry.text, ...(outcome === undefined ? {} : { outcome }) };
   });
-  return { replies, ...(input.summary === undefined ? {} : { summary: input.summary }) };
+  return { replies, ...(input.summary === undefined ? {} : { summary: input.summary }), ...(checks === undefined ? {} : { checks }) };
+}
+
+async function notesFrom(file: string): Promise<AgentNoteInput[]> {
+  const notes = decodeNotes(JSON.parse(await readFile(file, 'utf8')));
+  if (!notes) throw new Error('Note file must contain an array of { path, line, endLine?, side?, text }');
+  return notes;
 }
 
 async function interruptible(action: (signal: AbortSignal) => Promise<void>) {
@@ -127,9 +139,12 @@ export function createAgentCommand(client: AgentClient) {
       if (joined.targetMismatch && target) {
         console.error(`Review ${reviewId} compares ${describeTarget(joined.target, joined.branch)}, not ${describeTarget(target, joined.branch)}. Ask the reviewer to switch it, or pass --new to start another.`);
       }
+      if (joined.notesWanted) {
+        console.error(`The user asks for notes on your changes before they review: write them to a JSON file and run prless --agent note ${reviewId} --notes <file>.`);
+      }
       signal.throwIfAborted();
       if (options.wait) await printWait(client, reviewId, signal);
-      else print({ kind: 'joined', reviewId, reused, invited, activeBatchId, browser, target: joined.target, targetMismatch: joined.targetMismatch });
+      else print({ kind: 'joined', reviewId, reused, invited, activeBatchId, browser, target: joined.target, targetMismatch: joined.targetMismatch, notesWanted: joined.notesWanted });
     }));
 
   const list = root.command('list')
@@ -164,17 +179,28 @@ export function createAgentCommand(client: AgentClient) {
       await printWait(client, reviewId, signal);
     }));
 
+  const note = root.command('note')
+    .description('Point out risky or unclear parts of your own changes, on lines of the diff, before the reviewer reads them.')
+    .argument('<review-id>', 'ID printed by join')
+    .requiredOption('--notes <file>', 'JSON array of { path, line, endLine?, side?, text }')
+    .showHelpAfterError('Run prless --agent note --help for usage.')
+    .addHelpText('after', '\nOnly when the user turned self-review notes on in the page settings: join then prints notesWanted: true.\nline and endLine count in the new file, or in the old one with "side": "old", and must be lines the diff shows.\n\nExample notes file:\n  [{"path":"src/a.ts","line":12,"text":"Retries are not bounded here."}]\nOutput: {"kind":"noted","reviewId":...,"added":1} on stdout.')
+    .action(async (reviewId: string, options: { notes: string }) => {
+      const { added } = await client.note(reviewId, await notesFrom(options.notes));
+      print({ kind: 'noted', reviewId, added });
+    });
+
   const submit = root.command('submit')
     .description('Capture the updated checkout and publish replies for the specified batch.')
     .argument('<review-id>', 'Review that issued the batch')
     .requiredOption('--batch <batch-id>', 'Batch to answer')
-    .requiredOption('--replies <file>', 'JSON array of { commentId, text, outcome? }, or { "replies": [...], "summary": "..." }. Use [] to publish code without replies.')
+    .requiredOption('--replies <file>', 'JSON array of { commentId, text, outcome? }, or { "replies": [...], "summary": "...", "checks": [...] }. Use [] to publish code without replies.')
     .option('--wait', 'Continue to wait for the next batch or closure')
     .showHelpAfterError('Run prless --agent submit --help for usage.')
-    .addHelpText('after', '\noutcome says what you did about a thread: fixed, wont-fix or question. Omit it for a plain answer.\nsummary is a short Markdown summary of the round for the reviewer, at most 4000 characters.\n\nExample replies file:\n  {"replies":[{"commentId":"...","text":"Renamed it.","outcome":"fixed"}],"summary":"Renamed the helper."}\n\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
+    .addHelpText('after', '\noutcome says what you did about a thread: fixed, wont-fix or question. Omit it for a plain answer.\nsummary is a short Markdown summary of the round for the reviewer, at most 4000 characters.\nchecks lists what you ran, each { name, status, detail? } with status passed, failed or skipped.\n\nExample replies file:\n  {"replies":[{"commentId":"...","text":"Renamed it.","outcome":"fixed"}],"summary":"Renamed the helper.","checks":[{"name":"npm test","status":"passed"}]}\n\nExample: prless --agent submit REVIEW_ID --batch BATCH_ID --replies ./replies.json --wait\nOutput: one submitted, batch or closed JSON result on stdout.')
     .action(async (reviewId: string, options: { batch: string; replies: string; wait?: boolean }) => interruptible(async signal => {
-      const { replies, summary } = await repliesFrom(options.replies);
-      const submitted = await client.submit(reviewId, options.batch, replies, summary);
+      const { replies, summary, checks } = await repliesFrom(options.replies);
+      const submitted = await client.submit(reviewId, options.batch, replies, summary, ...(checks ? [checks] : []));
       if (submitted.warning) console.error(`Warning: ${submitted.warning}`);
       if (options.wait) {
         console.error(`Submitted batch ${submitted.batchId} at revision ${submitted.revisionId}.`);
@@ -197,6 +223,6 @@ export function createAgentCommand(client: AgentClient) {
         : `Review ${reviewId} was already closed by the reviewer (${closed.verdict ?? 'no verdict'}).`);
       print(closed);
     });
-  for (const command of [join, list, open, wait, submit, close]) command.exitOverride();
+  for (const command of [join, list, open, wait, note, submit, close]) command.exitOverride();
   return root;
 }

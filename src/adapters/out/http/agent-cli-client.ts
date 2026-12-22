@@ -4,9 +4,11 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { AgentReplyInput, AgentStatus, AgentWait, CompareTarget } from '../../../contracts/http/agent-contract';
+import type { AgentNoteInput } from '../../../domain/notes';
+import type { Check } from '../../../domain/types';
 import { checkTarget, sameTarget, type ClosedResult } from '../../../domain/agent-review';
 import {
-  isAgentClaim, isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait, parseInvitation,
+  isAgentClaim, isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait, isNotesAdded, parseInvitation,
 } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 import { KEY_HEADER, serverKey } from '../filesystem/server-key';
@@ -107,7 +109,7 @@ async function request<T>(
 }
 
 /** Where the browser stands after a join or reopen: the opener's answer, or why it was not asked. */
-export type JoinBrowser = BrowserOpen | { status: 'skipped'; reason: 'reviewer-connected' };
+export type JoinBrowser = BrowserOpen | { status: 'skipped'; reason: 'reviewer-connected' | 'page-open' };
 export type AgentJoinResult = {
   reviewId: string;
   /** null when the review is already open in a connected reviewer tab: no new link was minted. */
@@ -123,6 +125,8 @@ export type AgentJoinResult = {
   targetMismatch: boolean;
   /** The branch the review captured last, or HEAD when detached. */
   branch: string;
+  /** Whether the user asks for notes on the changes before their review. */
+  notesWanted: boolean;
 };
 export type AgentLink = { reviewId: string; url: string; browser: BrowserOpen };
 export type AgentClientDependencies = {
@@ -208,15 +212,19 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
     }
   }
 
-  async function mint(origin: string, binding: Binding): Promise<string> {
+  async function mint(origin: string, binding: Binding): Promise<{ url: string; pageOpen: boolean }> {
     const link = await request(origin, 'POST', `/${binding.reviewId}/reviewer-link`, {}, isAgentReviewerLink, binding.agentToken);
     if (link.reviewId !== binding.reviewId) throw new Error('Reviewer server returned a different review');
     checkLink(origin, binding.reviewId, link.url);
-    return link.url;
+    return link;
   }
 
   const show = (url: string, open: boolean): Promise<BrowserOpen> =>
     open ? openBrowser(url) : Promise.resolve({ status: 'skipped', reason: 'disabled' });
+
+  /** Opens a joined review, unless an open prless page announces it already: that page switches to it on a click. */
+  const announce = ({ url, pageOpen }: { url: string; pageOpen: boolean }, open: boolean): Promise<JoinBrowser> =>
+    open && pageOpen ? Promise.resolve({ status: 'skipped', reason: 'page-open' }) : show(url, open);
 
   async function writeBinding(binding: Required<Binding>) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -260,10 +268,11 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
     if (status.reviewId !== reviewId) throw new Error('Reviewer server returned a different review');
     const joined = {
       reviewId, reused: true, invited: true, activeBatchId: status.activeBatchId, target: status.target, targetMismatch: false, branch: status.branch,
+      notesWanted: status.notesWanted,
     };
     if (status.reviewerConnected) return { ...joined, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' } };
-    const url = await mint(origin, binding);
-    return { ...joined, url, browser: await show(url, open) };
+    const link = await mint(origin, binding);
+    return { ...joined, url: link.url, browser: await announce(link, open) };
   }
 
   return {
@@ -286,12 +295,13 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
           const reused = {
             reviewId: current.reviewId, reused: true, invited: false, activeBatchId: current.activeBatchId, target: current.target,
             targetMismatch: !!requested && !sameTarget(requested, current.target), branch: current.branch,
+            notesWanted: current.notesWanted,
           };
           if (current.reviewerConnected) {
             return { ...reused, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' } };
           }
-          const url = await mint(origin, await bind(current.reviewId));
-          return { ...reused, url, browser: await show(url, open) };
+          const link = await mint(origin, await bind(current.reviewId));
+          return { ...reused, url: link.url, browser: await announce(link, open) };
         }
       }
       const joined = await request(origin, 'POST', '', { path: resolve(path), ...(requested ? { target: requested } : {}) }, isAgentJoin, undefined, undefined, serverKey(dataDir));
@@ -301,8 +311,8 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
         repoId: joined.repoId, repoPath: joined.repoPath, createdAt: new Date().toISOString(),
       });
       return {
-        reviewId: joined.reviewId, url: joined.url, reused: false, invited: false, activeBatchId: null, browser: await show(joined.url, open),
-        target: joined.target, targetMismatch: false, branch: joined.branch,
+        reviewId: joined.reviewId, url: joined.url, reused: false, invited: false, activeBatchId: null, browser: await announce(joined, open),
+        target: joined.target, targetMismatch: false, branch: joined.branch, notesWanted: joined.notesWanted,
       };
     },
     /** By default the open reviews of the checkout holding `path` (or the current directory); with `all`, every review this agent holds. */
@@ -317,7 +327,7 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
     async reopen(reviewId: string, { open = true }: { open?: boolean } = {}): Promise<AgentLink> {
       const binding = await bind(reviewId);
       const origin = await ensureServer(dataDir);
-      const url = await mint(origin, binding);
+      const { url } = await mint(origin, binding);
       return { reviewId, url, browser: await show(url, open) };
     },
     async wait(reviewId: string, signal: AbortSignal) {
@@ -354,11 +364,16 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
       const { closure } = await request(origin, 'POST', `/${reviewId}/agent-close`, body, isAgentClosure, agentToken);
       return { kind: 'closed', reviewId, closedBy: closure.by, verdict: closure.verdict, note: closure.note };
     },
-    /** Publishes the replies to a batch, with an optional Markdown summary of the round. */
-    async submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string) {
+    /** Puts notes on lines of the diff for the reviewer; the server refuses them unless the user turned them on. */
+    async note(reviewId: string, notes: AgentNoteInput[]): Promise<{ added: number }> {
+      const { agentToken } = await bind(reviewId);
+      return request(await ensureServer(dataDir), 'POST', `/${reviewId}/notes`, { notes }, isNotesAdded, agentToken);
+    },
+    /** Publishes the replies to a batch, with an optional Markdown summary of the round and the checks that were run. */
+    async submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string, checks?: Check[]) {
       const { agentToken } = await bind(reviewId);
       const origin = await ensureServer(dataDir);
-      const body = { batchId, replies, ...(summary === undefined ? {} : { summary }) };
+      const body = { batchId, replies, ...(summary === undefined ? {} : { summary }), ...(checks === undefined ? {} : { checks }) };
       const result = await request(origin, 'POST', `/${reviewId}/submit`, body, isAgentSubmission, agentToken);
       if (result.reviewId !== reviewId || result.batchId !== batchId) {
         throw new Error('Reviewer server returned a different review or batch');

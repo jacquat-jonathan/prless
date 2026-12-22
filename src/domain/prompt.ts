@@ -1,5 +1,6 @@
 import type { Comment, Mode } from './types';
 import { changesCommentStatus, threadBefore } from './comment';
+import { fenced, suggestionOf } from './suggestion';
 
 export type PromptContext = { repoName: string; mode: Mode; base?: string; head?: string; branch?: string };
 
@@ -13,16 +14,15 @@ export type PromptOptions = {
   includeCode?: boolean;
 };
 
-function fenced(code: string[]): string {
-  const longest = Math.max(0, ...code.flatMap((l) => [...l.matchAll(/`+/g)].map((m) => m[0].length)));
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}\n${code.join('\n')}\n${fence}`;
-}
+const isSha = (ref: string) => /^(?:[\da-f]{40}|[\da-f]{64})$/.test(ref);
+/** A ref for people: a full commit ID is cut to ten characters. */
+export const shortRef = (ref: string) => (isSha(ref) ? ref.slice(0, 10) : ref);
 
 function describeMode(ctx: PromptContext): string {
   if (ctx.mode === 'uncommitted') {
     return ctx.head ? `working tree against stack layer ${ctx.head} (its uncommitted changes and every commit since that layer)` : 'uncommitted changes against HEAD';
   }
+  if (ctx.head && isSha(ctx.head)) return `commits up to ${ctx.head.slice(0, 10)}, from ${shortRef(ctx.base ?? 'their base')}`;
   if (ctx.head) return `stack layer ${ctx.head} (base: ${ctx.base ?? 'its base'})`;
   return `branch ${ctx.branch ?? '(current)'} against ${ctx.base ?? 'its base'}`;
 }
@@ -44,12 +44,17 @@ export function buildPrompt(ctx: PromptContext, comments: Comment[], options: Pr
   parts.push(
     `Please address the following review comments on the ${describeMode(ctx)} in ${ctx.repoName}.`,
   );
+  if (open.some((c) => c.label)) {
+    parts.push('Labels: [blocking] must be fixed, [nit] is optional polish, [question] wants an answer rather than a change.');
+  }
 
   // A reply carries what it answers: the earlier comments of its thread may not be open, so they are not in the prompt.
   const say = (c: Comment) => {
     const thread = threadBefore(c, comments);
-    if (thread.length === 0) return c.text;
-    return `${c.text}\n(In reply to: ${thread.map((entry) => `"${entry.text}"`).join(', then ')})`;
+    const labelled = c.label ? `[${c.label}] ${c.text}` : c.text;
+    const text = suggestionOf(c) ? `${labelled}\n(Replace the lines above with exactly the code in the suggestion block.)` : labelled;
+    if (thread.length === 0) return text;
+    return `${text}\n(In reply to: ${thread.map((entry) => `"${entry.text}"`).join(', then ')})`;
   };
 
   const overall = open.filter((c) => c.scope === 'overall');

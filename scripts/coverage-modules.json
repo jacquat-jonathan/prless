@@ -9,7 +9,8 @@
     "src/adapters/in/preact/components/CommentBox.tsx",
     "src/adapters/in/preact/components/CommentThread.tsx",
     "src/adapters/in/preact/components/LineAction.tsx",
-    "src/adapters/in/preact/components/Markdown.tsx"
+    "src/adapters/in/preact/components/Markdown.tsx",
+    "src/domain/suggestion.ts"
   ],
   "diff": [
     "src/adapters/out/git/git.ts",
@@ -28,17 +29,23 @@
     "src/adapters/in/preact/hiddenLines.ts",
     "src/adapters/in/preact/components/HiddenLines.tsx",
     "src/adapters/out/git/quote.ts",
-    "src/adapters/out/git/untracked.ts"
+    "src/adapters/out/git/untracked.ts",
+    "src/adapters/out/git/commits.ts",
+    "src/adapters/out/git/image.ts",
+    "src/adapters/out/git/checkpoints.ts",
+    "src/adapters/out/git/review-git.ts"
   ],
   "application": [
     "src/application/review.ts",
-    "src/application/review-errors.ts"
+    "src/application/review-errors.ts",
+    "src/application/history.ts"
   ],
   "persistence": [
     "src/domain/viewed.ts",
     "src/adapters/out/filesystem/registry.ts",
     "src/adapters/out/filesystem/review-json.ts",
-    "src/adapters/out/filesystem/store.ts"
+    "src/adapters/out/filesystem/store.ts",
+    "src/adapters/out/filesystem/preferences.ts"
   ],
   "server": [
     "src/bootstrap/server.ts",
@@ -54,7 +61,9 @@
     "src/adapters/out/local/server-info.ts",
     "src/adapters/out/local/start-lock.ts",
     "src/adapters/out/filesystem/server-key.ts",
-    "src/adapters/out/filesystem/clean.ts"
+    "src/adapters/out/filesystem/clean.ts",
+    "src/adapters/in/http/workspace-routes.ts",
+    "src/adapters/in/http/image-query.ts"
   ],
   "session": [
     "src/adapters/in/preact/App.tsx",
@@ -91,7 +100,9 @@
     "src/contracts/http/agent-contract.ts",
     "src/contracts/http/agent-value.ts",
     "src/adapters/out/http/agent-client.ts",
-    "src/adapters/out/os/browser-opener.ts"
+    "src/adapters/out/os/browser-opener.ts",
+    "src/domain/notes.ts",
+    "src/adapters/in/http/presence.ts"
   ],
   "settings": [
     "src/adapters/in/preact/settings.ts",

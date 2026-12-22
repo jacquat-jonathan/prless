@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentReviewStorage } from '../../../application/agent-review';
 import { AgentStorageError } from '../../../application/review-errors';
@@ -26,6 +26,7 @@ export function createAgentReviewStorage(dataDir: string): AgentReviewStorage {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+  const reduced = new Map<string, { version: string; value: unknown }>();
   return {
     load,
     async list() {
@@ -44,6 +45,24 @@ export function createAgentReviewStorage(dataDir: string): AgentReviewStorage {
           if (!(error instanceof AgentStorageError)) throw error;
         });
         if (review) found.push(review);
+      }
+      return found;
+    },
+    async summaries<T>(project: (review: ReviewSession) => T): Promise<T[]> {
+      const names = await readdir(directory).catch(() => []);
+      const found: T[] = [];
+      for (const name of names) {
+        const id = /^([a-f0-9-]{36})\.json$/.exec(name)?.[1];
+        const about = id && await stat(join(directory, name)).catch(() => undefined);
+        if (!id || !about) continue;
+        const version = `${about.mtimeMs}:${about.size}:${about.ino}`;
+        let entry = reduced.get(id);
+        if (entry?.version !== version) {
+          const review = await load(id).catch(() => undefined);
+          entry = { version, value: review && project(review) };
+          reduced.set(id, entry);
+        }
+        if (entry.value !== undefined) found.push(entry.value as T);
       }
       return found;
     },

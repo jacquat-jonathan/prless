@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const round = (number: number, summary: string | null, submitted = true): AgentRound => ({
   batchId: `batch-${number}`, number, sentRevisionId: `sent-${number}`, submittedRevisionId: submitted ? `answer-${number}` : null, summary,
-  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: submitted ? '2026-01-01T10:05:00.000Z' : null, replies: 0, comparable: submitted,
+  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: submitted ? '2026-01-01T10:05:00.000Z' : null, replies: 0, comparable: submitted, checks: [],
 });
 let next = 0;
 const reply = (batch: number, outcome?: ReplyOutcome): AgentReply => ({

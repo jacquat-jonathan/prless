@@ -8,7 +8,7 @@ import {
 const status = {
   reviewId: randomUUID(), repoId: 'repo', repoPath: '/repo', branch: 'main',
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z', closed: false,
-  activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+  activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false, notesWanted: false,
   target: { mode: 'uncommitted' },
 };
 const badTargets = [
@@ -24,7 +24,7 @@ it('accepts a complete agent status and refuses any malformed field', () => {
     { reviewId: 'review' }, { repoId: '' }, { repoPath: '' }, { branch: '' },
     { createdAt: 'yesterday' }, { updatedAt: undefined }, { closed: 'no' },
     { activeBatchId: 'batch' }, { batchDelivered: undefined },
-    { rounds: -1 }, { rounds: 1.5 }, { openComments: '2' }, { reviewerConnected: undefined },
+    { rounds: -1 }, { rounds: 1.5 }, { openComments: '2' }, { reviewerConnected: undefined }, { notesWanted: undefined },
     ...badTargets.map(target => ({ target })),
   ]) {
     expect(isAgentStatus({ ...status, ...changed }), JSON.stringify(changed)).toBe(false);
@@ -33,10 +33,10 @@ it('accepts a complete agent status and refuses any malformed field', () => {
 
 it('accepts a reviewer link only with a review ID and a URL', () => {
   const reviewId = randomUUID();
-  expect(isAgentReviewerLink({ reviewId, url: 'http://127.0.0.1:1/?review=x#reviewer=y' })).toBe(true);
-  expect(isAgentReviewerLink({ reviewId, url: 'not a url' })).toBe(false);
-  expect(isAgentReviewerLink({ reviewId: 'review', url: 'http://127.0.0.1:1/' })).toBe(false);
-  expect(isAgentReviewerLink({ reviewId, url: 1 })).toBe(false);
+  expect(isAgentReviewerLink({ reviewId, url: 'http://127.0.0.1:1/?review=x#reviewer=y', pageOpen: false })).toBe(true);
+  expect(isAgentReviewerLink({ reviewId, url: 'not a url', pageOpen: false })).toBe(false);
+  expect(isAgentReviewerLink({ reviewId: 'review', url: 'http://127.0.0.1:1/', pageOpen: false })).toBe(false);
+  expect(isAgentReviewerLink({ reviewId, url: 1, pageOpen: false })).toBe(false);
   expect(isAgentReviewerLink('link')).toBe(false);
 });
 
@@ -65,10 +65,10 @@ it('accepts a target answer, a join and a submission only in their complete shap
 
   const join = {
     reviewId: randomUUID(), url: 'http://127.0.0.1:1/', agentToken: 'a'.repeat(43), repoId: 'repo', repoPath: '/repo',
-    target, branch: 'feature',
+    target, branch: 'feature', notesWanted: true, pageOpen: false,
   };
   expect(isAgentJoin(join)).toBe(true);
-  for (const changed of [{ branch: '' }, { branch: undefined }, ...badTargets.map(bad => ({ target: bad }))]) {
+  for (const changed of [{ branch: '' }, { branch: undefined }, { notesWanted: undefined }, { pageOpen: 'no' }, ...badTargets.map(bad => ({ target: bad }))]) {
     expect(isAgentJoin({ ...join, ...changed }), JSON.stringify(changed)).toBe(false);
   }
 
@@ -103,7 +103,7 @@ it('accepts reply outcomes and rounds on a review, and refuses unknown outcomes 
   const reply = { id: randomUUID(), commentId: randomUUID(), batchId: randomUUID(), revisionId: randomUUID(), text: 'Done', author: 'agent' };
   const round = {
     batchId: reply.batchId, number: 1, sentRevisionId: randomUUID(), submittedRevisionId: reply.revisionId, summary: 'Renamed it.',
-    sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 2, comparable: true,
+    sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 2, checks: [{ name: 'npm test', status: 'passed', detail: '3 tests' }], comparable: true,
   };
   const review = {
     id: randomUUID(), repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: null, awaitingAgent: false,
@@ -118,7 +118,7 @@ it('accepts reply outcomes and rounds on a review, and refuses unknown outcomes 
       { batchId: 'batch' }, { number: 0 }, { number: 1.5 }, { sentRevisionId: undefined }, { submittedRevisionId: 'revision' },
       { summary: 1 }, { summary: undefined },
       { sentAt: undefined }, { sentAt: 'yesterday' }, { answeredAt: undefined }, { answeredAt: 'later' },
-      { replies: -1 }, { replies: 1.5 }, { replies: '1' }, { comparable: 'yes' }, { comparable: undefined },
+      { replies: -1 }, { replies: 1.5 }, { replies: '1' }, { checks: undefined }, { checks: [{ name: '', status: 'passed' }] }, { checks: [{ name: 'test', status: 'green' }] }, { comparable: 'yes' }, { comparable: undefined },
     ].map(part => ({ rounds: [{ ...round, ...part }] })),
     { rounds: ['round'] },
   ]) {

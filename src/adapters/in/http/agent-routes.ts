@@ -5,15 +5,22 @@ import type { CommentStatusAction } from '../../../domain/comment';
 import type { AgentReplyInput } from '../../../contracts/http/agent-contract';
 import { resolve } from 'node:path';
 import { PROTOCOL } from '../../out/local/server-info';
-import { decodeCommentInput, isRecord } from '../../../contracts/review-value';
+import { decodeCommentInput, isCommentLabel, isRecord } from '../../../contracts/review-value';
 import { decodeTarget, isAgentId } from '../../../contracts/http/agent-value';
-import type { CompareTarget, Verdict } from '../../../domain/types';
+import type { AgentNoteInput } from '../../../domain/notes';
+import type { Check, CompareTarget, Verdict } from '../../../domain/types';
+import type { FileImage } from '../../../application/review-model';
+import { decodeNotes } from '../../../contracts/http/agent-value';
+import { imageOf } from './image-query';
 
 type AgentReviews = ReturnType<typeof createAgentReviews>;
 type Dependencies = {
   key: string | null;
   /** Refuses a request without the server's key. */
   requireKey: (request: IncomingMessage) => void;
+  /** Whether a page is open that shows new reviews itself. */
+  pageOpen: () => boolean;
+  readImage: (repoId: string, target: CompareTarget, path: string, side: 'old' | 'new') => Promise<FileImage | null>;
   reviews: AgentReviews;
   registerRepo: (path: string) => Promise<string>;
   /** The canonical top level of the checkout holding a path. */
@@ -51,6 +58,12 @@ function parseReplies(value: unknown): AgentReplyInput[] {
   });
 }
 
+function parseNotes(value: unknown): AgentNoteInput[] {
+  const notes = decodeNotes(value);
+  if (!notes) throw new AgentReviewError('invalid', 'notes must be a list of { path, line, endLine?, side?, text }');
+  return notes;
+}
+
 function optionalString(value: unknown, field: string): string | undefined {
   if (value !== undefined && typeof value !== 'string') throw new AgentReviewError('invalid', `${field} must be a string`);
   return value;
@@ -72,7 +85,7 @@ function reviewerUrl(host: string | undefined, repoId: string, reviewId: string,
   return url.href;
 }
 
-export function createAgentRoutes({ key, requireKey, reviews, registerRepo, checkoutRoot, readBody, send }: Dependencies) {
+export function createAgentRoutes({ key, requireKey, pageOpen, readImage, reviews, registerRepo, checkoutRoot, readBody, send }: Dependencies) {
   function token(request: IncomingMessage): string {
     return /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
   }
@@ -91,9 +104,9 @@ export function createAgentRoutes({ key, requireKey, reviews, registerRepo, chec
         const joined = await reviews.join(repoId, repoPath, requested === undefined ? undefined : target(requested));
         const { agentToken, reviewerToken, reviewId } = joined;
         const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken, key);
-        return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch });
+        return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch, notesWanted: joined.notesWanted, pageOpen: pageOpen() });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target|claim)|\/rounds\/([^/]+))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target|claim|notes)|\/rounds\/([^/]+))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
       const [, id, action, batchId] = match;
       if (method === 'POST' && action === 'claim') {
@@ -115,7 +128,11 @@ export function createAgentRoutes({ key, requireKey, reviews, registerRepo, chec
       if (action === 'reviewer-link') {
         object(await readBody(request));
         const { reviewerToken, repoId } = await reviews.issueReviewerLink(id, bearer);
-        return send(response, 200, { reviewId: id, url: reviewerUrl(request.headers.host, repoId, id, reviewerToken, key) });
+        return send(response, 200, { reviewId: id, url: reviewerUrl(request.headers.host, repoId, id, reviewerToken, key), pageOpen: pageOpen() });
+      }
+      if (action === 'notes') {
+        const { notes } = object(await readBody(request));
+        return send(response, 200, await reviews.addNotes(id, bearer, parseNotes(notes)));
       }
       if (action === 'send') {
         const { ids } = object(await readBody(request));
@@ -134,8 +151,8 @@ export function createAgentRoutes({ key, requireKey, reviews, registerRepo, chec
         return send(response, 200, await reviews.closeByAgent(id, bearer, { note: optionalString(body.note, 'note') }));
       }
       if (action === 'submit') {
-        const { batchId, replies, summary } = object(await readBody(request));
-        const input = { replies: parseReplies(replies), summary: optionalString(summary, 'summary') };
+        const { batchId, replies, summary, checks } = object(await readBody(request));
+        const input = { replies: parseReplies(replies), summary: optionalString(summary, 'summary'), ...(checks === undefined ? {} : { checks: checks as Check[] }) };
         return send(response, 200, await reviews.submit(id, bearer, requiredString(batchId, 'Batch ID'), input));
       }
       if (action !== 'wait') throw new AgentReviewError('missing', 'Unknown agent route');
@@ -154,6 +171,15 @@ export function createAgentRoutes({ key, requireKey, reviews, registerRepo, chec
       await reviews.checkRepo(id, bearer, repoId);
       response.setHeader('cache-control', 'no-store');
       const { method } = request;
+      if (method === 'GET' && rest === 'image') {
+        const { path, side } = imageOf(new URL(request.url!, 'http://localhost').searchParams);
+        return send(response, 200, await readImage(repoId, (await reviews.inspect(id, bearer)).target, path, side));
+      }
+      if (method === 'POST' && rest === 'notes/dismiss') {
+        const { ids } = object(await readBody(request));
+        await reviews.dismissNotes(id, bearer, stringList(ids));
+        return send(response, 200, { ok: true });
+      }
       // The review's target decides the range; the page's mode, base or head in the URL are ignored.
       if (method === 'GET' && rest === 'diff') return send(response, 200, await reviews.snapshot(id, bearer));
       if (method === 'POST' && rest === 'comments') {
@@ -177,8 +203,9 @@ export function createAgentRoutes({ key, requireKey, reviews, registerRepo, chec
       }
       const comment = /^comments\/([^/]+)$/.exec(rest)?.[1];
       if (comment && method === 'PATCH') {
-        const { text } = object(await readBody(request));
-        const [updated] = await reviews.changeComments(id, bearer, [comment], { type: 'edit', text: requiredString(text, 'Comment text') });
+        const { text, label } = object(await readBody(request));
+        if (label != null && !isCommentLabel(label)) throw new AgentReviewError('invalid', 'Unknown comment label');
+        const [updated] = await reviews.changeComments(id, bearer, [comment], { type: 'edit', text: requiredString(text, 'Comment text'), label });
         return send(response, 200, updated);
       }
       if (comment && method === 'DELETE') {

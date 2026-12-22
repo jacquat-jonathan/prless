@@ -20,6 +20,8 @@ function setup(data = initial()) {
     readDiff: vi.fn().mockResolvedValue([file, changedFile]),
     readFile: vi.fn().mockResolvedValue(['one', 'two']),
     listBranches: vi.fn().mockResolvedValue({ local: ['main'], remote: [], defaultBase: 'main' }),
+    listCommits: vi.fn().mockResolvedValue([]),
+    readImage: vi.fn().mockResolvedValue(null),
   } satisfies ReviewGit;
   const writes = vi.fn();
   const storage: ReviewStorage = {
@@ -35,7 +37,8 @@ function setup(data = initial()) {
     },
   };
   let id = 0;
-  return { git, writes, review: createReviewUseCases(git, storage, () => ({ id: String(++id), createdAt: '2026-01-01' })) };
+  const checkpoints = { markedAt: vi.fn(async () => null), mark: vi.fn(async () => undefined), since: vi.fn(async () => null) };
+  return { git, writes, checkpoints, review: createReviewUseCases(git, storage, () => ({ id: String(++id), createdAt: '2026-01-01' }), checkpoints) };
 }
 
 describe('review use cases with in-memory ports', () => {
@@ -46,7 +49,7 @@ describe('review use cases with in-memory ports', () => {
     writes.mockClear();
 
     expect(await review.readReview(repo, branchQuery)).toEqual({
-      files: [file, changedFile], branch: 'feature', viewed: { 'a.txt': 'current' },
+      files: [file, changedFile], branch: 'feature', viewed: { 'a.txt': 'current' }, lookedAt: null,
       comments: [{ ...comment, anchor: { ...anchor, startLine: 3, endLine: 3 } }],
     });
     expect(git.readDiff).toHaveBeenCalledWith(repo, branchQuery);

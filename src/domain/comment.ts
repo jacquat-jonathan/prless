@@ -1,6 +1,6 @@
-import type { Comment, CommentStatus, ReplyOutcome } from './types';
+import type { Comment, CommentLabel, CommentStatus, ReplyOutcome } from './types';
 
-export type CommentInput = Pick<Comment, 'scope' | 'text' | 'anchor' | 'path' | 'parentId'>;
+export type CommentInput = Pick<Comment, 'scope' | 'text' | 'anchor' | 'path' | 'parentId' | 'label'>;
 
 const statusTransitions = {
   open: { confirmCopy: 'sent', resolve: 'resolved', reopen: 'open' },
@@ -12,7 +12,8 @@ const statusTransitions = {
 export type CommentStatusAction = keyof (typeof statusTransitions)['open'];
 export type CommentCommand =
   | { type: CommentStatusAction }
-  | { type: 'edit'; text: string }
+  /** An edit without a label keeps the one there is; null takes it off. */
+  | { type: 'edit'; text: string; label?: CommentLabel | null }
   | { type: 'delete' }
   | { type: 'answer' };
 
@@ -57,9 +58,11 @@ export function applyCommentCommand(comment: Comment | undefined, command: Comme
   if (command.type === 'delete') return { kind: 'deleted' };
 
   if (command.type === 'edit') {
-    return command.text === comment.text
+    const { label: previous, ...rest } = comment;
+    const label = command.label === undefined ? previous : command.label ?? undefined;
+    return command.text === comment.text && label === previous
       ? { kind: 'unchanged', comment }
-      : { kind: 'updated', comment: { ...comment, text: command.text } };
+      : { kind: 'updated', comment: { ...rest, text: command.text, ...(label ? { label } : {}) } };
   }
 
   const status = command.type === 'answer'

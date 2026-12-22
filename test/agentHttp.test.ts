@@ -173,7 +173,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
     for (const joined of [fromSub, fromLink]) {
       expect(joined).toEqual({
         reviewId: expect.any(String), url: expect.any(String), agentToken: expect.any(String),
-        repoId: expect.any(String), repoPath: root, target: { mode: 'uncommitted' }, branch: 'main',
+        repoId: expect.any(String), repoPath: root, target: { mode: 'uncommitted' }, branch: 'main', notesWanted: false, pageOpen: false,
       });
       expect(new URL(joined.url).searchParams.get('repo')).toBe(joined.repoId);
     }
@@ -188,7 +188,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
     expect(await request(`${protocol}/status`, 200, agentToken)).toEqual({
       reviewId, repoId: fromSub.repoId, repoPath: root, branch: 'main',
       createdAt: expect.any(String), updatedAt: expect.any(String), closed: false,
-      activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+      activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false, notesWanted: false,
       target: { mode: 'uncommitted' },
     });
     await request(protocol, 200, reviewer);
@@ -199,7 +199,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
     await request(`${protocol}/status`, 404, agentToken, 'POST', {});
 
     const minted = await request(`${protocol}/reviewer-link`, 200, agentToken, 'POST', {});
-    expect(minted).toEqual({ reviewId, url: expect.any(String) });
+    expect(minted).toEqual({ reviewId, url: expect.any(String), pageOpen: false });
     const mintedUrl = new URL(minted.url);
     expect(mintedUrl.origin).toBe(prefix);
     expect(mintedUrl.pathname).toBe('/');
@@ -500,7 +500,7 @@ it('serves the reviewer what the agent changed in a round, and nobody else', asy
       .toEqual([['b.txt', 'modified', 1, 1]]);
     expect((await review.request(review.protocol, 200, review.reviewer)).rounds).toEqual([{
       batchId: sent.batchId, number: 1, sentRevisionId: sent.revisionId, submittedRevisionId: expect.any(String), summary: 'Fixed b.\nMore detail.',
-      sentAt: changes.sentAt, answeredAt: changes.answeredAt, replies: 1, comparable: true,
+      sentAt: changes.sentAt, answeredAt: changes.answeredAt, replies: 1, checks: [], comparable: true,
     }]);
     expect(await review.request(rounds, 403, review.agentToken)).toEqual({ code: 'agent_review_forbidden', error: 'Invalid review credentials' });
     await review.request(rounds, 403, null);

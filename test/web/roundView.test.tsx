@@ -12,7 +12,7 @@ afterEach(cleanup);
 
 const round = (number: number, { answered = true, comparable = answered, replies = 2 }: { answered?: boolean; comparable?: boolean; replies?: number } = {}): AgentRound => ({
   batchId: `batch-${number}`, number, sentRevisionId: `sent-${number}`, submittedRevisionId: answered ? `answer-${number}` : null, summary: null,
-  sentAt: `2026-01-01T1${number}:02:00.000Z`, answeredAt: answered ? `2026-01-01T1${number}:09:00.000Z` : null, replies, comparable,
+  sentAt: `2026-01-01T1${number}:02:00.000Z`, answeredAt: answered ? `2026-01-01T1${number}:09:00.000Z` : null, replies, comparable, checks: [],
 });
 
 const file: FileDiff = {

@@ -210,7 +210,7 @@ describe('app', () => {
     const first = await s.api(`${url}/diff`);
     expect(first.status).toBe(200);
     expect(first.body).toEqual({
-      ...diffResponse, files: [{ ...diffResponse.files[0], hash: expect.stringMatching(/^[a-f0-9]{40}$/) }],
+      ...diffResponse, files: [{ ...diffResponse.files[0], hash: expect.stringMatching(/^[a-f0-9]{40}$/) }], lookedAt: null,
     });
     expect(await readFile(pathname, 'utf8')).toBe(raw);
 

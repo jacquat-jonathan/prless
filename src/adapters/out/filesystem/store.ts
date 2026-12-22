@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ReviewData, ReviewKey, ReviewStorage } from '../../../application/review';
+import type { StoredReview } from '../../../application/history';
+import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 import { decodeReview, encodeReview, ReviewStorageError } from './review-json';
 
 type ReviewFiles = Pick<typeof fs, 'lstat' | 'mkdir' | 'readFile' | 'rename' | 'rm' | 'writeFile'>;
@@ -26,12 +28,36 @@ function ioError(operation: 'read' | 'write', cause: unknown): ReviewStorageErro
   return new ReviewStorageError('review_io_error', `Could not ${operation} the saved review.`, cause);
 }
 
-export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewStorage {
+/** The name a review is stored under. */
+export function storedReviewId(repo: string, key: ReviewKey): string {
+  return createHash('sha1').update(`${repo}|${storeKey(key)}`).digest('hex').slice(0, 20);
+}
+
+/** What a stored review is about. It is kept beside the review, whose own file does not say. */
+type About = { repo: string; key: ReviewKey };
+
+function decodeAbout(raw: string): About | undefined {
+  const value: unknown = JSON.parse(raw);
+  if (!isRecord(value) || !isNonemptyString(value.repo) || !isRecord(value.key)) return undefined;
+  const { mode, base, head, branch } = value.key;
+  const optional = [base, head, branch].every((ref) => ref === undefined || typeof ref === 'string');
+  return (mode === 'uncommitted' || mode === 'branch') && optional ? value as About : undefined;
+}
+
+export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewStorage & { list(): Promise<StoredReview[]> } {
   const dir = join(dataDir, 'repos');
   const locks = new Map<string, Promise<void>>();
 
-  const fileFor = (repo: string, key: ReviewKey) =>
-    join(dir, `${createHash('sha1').update(`${repo}|${storeKey(key)}`).digest('hex').slice(0, 20)}.json`);
+  const described = new Set<string>();
+
+  const fileFor = (repo: string, key: ReviewKey) => join(dir, `${storedReviewId(repo, key)}.json`);
+
+  /** Notes once what a review with comments is about. The history can do without it, so a failure costs nothing else. */
+  async function describe(file: string, about: About) {
+    if (described.has(file)) return;
+    described.add(file);
+    await files.writeFile(file.replace(/\.json$/, '.about.json'), JSON.stringify(about), { mode: 0o600 }).catch(() => described.delete(file));
+  }
 
   async function read(file: string): Promise<ReviewData> {
     let raw: string;
@@ -74,6 +100,7 @@ export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewSto
         const previous = await read(file);
         const { review, result } = change(previous);
         if (review !== previous) await write(file, review);
+        if (review.comments.length) await describe(file, { repo, key });
         return result;
       });
       const done = run.then(() => undefined, () => undefined);
@@ -83,6 +110,25 @@ export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewSto
       } finally {
         if (locks.get(file) === done) locks.delete(file);
       }
+    },
+    /** Every readable review that has comments, for the history. */
+    async list() {
+      const names = await fs.readdir(dir).catch((error: unknown) => {
+        if (errorCode(error) === 'ENOENT') return [];
+        throw ioError('read', error);
+      });
+      const found: StoredReview[] = [];
+      for (const name of names) {
+        const id = /^([a-f0-9]{20})\.about\.json$/.exec(name)?.[1];
+        if (!id) continue;
+        try {
+          const about = decodeAbout(await fs.readFile(join(dir, name), 'utf8'));
+          const file = join(dir, `${id}.json`);
+          const { comments } = decodeReview(await fs.readFile(file, 'utf8'));
+          if (about && comments.length) found.push({ id, ...about, comments, updatedAt: (await fs.stat(file)).mtime.toISOString() });
+        } catch { /* unreadable, or deleted meanwhile: left out */ }
+      }
+      return found;
     },
   };
 }

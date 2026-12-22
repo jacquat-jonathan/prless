@@ -26,7 +26,7 @@ it('decodes each review endpoint and uses the same authenticated context for all
     replies: [{ id, commentId: id, batchId: batch, revisionId: revision, text: 'Fixed', author: 'agent', outcome: 'fixed' }],
     rounds: [{
       batchId: batch, number: 1, sentRevisionId: revision, submittedRevisionId: revision, summary: 'Fixed it.',
-      sentAt: '2026-01-01T00:00:00.000Z', answeredAt: '2026-01-01T00:05:00.000Z', replies: 1, comparable: true,
+      sentAt: '2026-01-01T00:00:00.000Z', answeredAt: '2026-01-01T00:05:00.000Z', replies: 1, checks: [], comparable: true,
     }],
   };
   const diff = { branch: 'main', files: [], comments: [], viewed: {} };

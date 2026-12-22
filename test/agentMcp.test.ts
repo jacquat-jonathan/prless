@@ -5,7 +5,7 @@ import { createMcpHandler, runMcpServer, type McpAgentClient } from '../src/adap
 function makeClient() {
   const join = vi.fn<McpAgentClient['join']>(async (path: string) => ({
     reviewId: 'rev-1', url: `http://127.0.0.1:4173/#r=${path}`, reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' },
-    agentToken: 'secret-token', target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'feature',
+    agentToken: 'secret-token', target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'feature', notesWanted: false,
   }));
   const list = vi.fn<McpAgentClient['list']>(async () => []);
   const reopen = vi.fn<McpAgentClient['reopen']>(async (reviewId: string) => ({
@@ -16,8 +16,9 @@ function makeClient() {
   const close = vi.fn<McpAgentClient['close']>(async (reviewId: string, note?: string) => ({
     kind: 'closed' as const, reviewId, closedBy: 'agent' as const, verdict: null, note: note ?? null,
   }));
-  const client: McpAgentClient = { join, list, reopen, wait, submit, close };
-  return { client, join, list, reopen, wait, submit, close };
+  const note = vi.fn<McpAgentClient['note']>(async (_reviewId, notes) => ({ added: notes.length }));
+  const client: McpAgentClient = { join, list, reopen, wait, submit, close, note };
+  return { client, join, list, reopen, wait, submit, close, note };
 }
 
 describe('agent MCP server', () => {
@@ -38,7 +39,7 @@ describe('agent MCP server', () => {
 
     join.mockResolvedValueOnce({
       reviewId: 'rev-1', url: 'http://127.0.0.1:4173/', reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' },
-      target: { mode: 'branch', base: 'main' }, targetMismatch: false, branch: 'feature',
+      target: { mode: 'branch', base: 'main' }, targetMismatch: false, branch: 'feature', notesWanted: false,
     });
     expect(await call('start_review', { path: '/repo', base: 'main' })).toMatchObject({ target: { mode: 'branch', base: 'main' } });
     expect(join).toHaveBeenLastCalledWith('/repo', { forceNew: false, open: true, target: { mode: 'branch', base: 'main' } });
@@ -47,7 +48,7 @@ describe('agent MCP server', () => {
 
     join.mockResolvedValueOnce({
       reviewId: 'rev-1', url: null, reused: true, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'reviewer-connected' },
-      target: { mode: 'uncommitted' }, targetMismatch: true, branch: 'feature',
+      target: { mode: 'uncommitted' }, targetMismatch: true, branch: 'feature', notesWanted: false,
     });
     expect((await call('start_review', { base: 'main' })).next).toBe(
       'The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link. '
@@ -168,14 +169,14 @@ describe('agent MCP server', () => {
 
     const list = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, signal);
     const tools = ((list?.result as { tools: { name: string }[] } | undefined)?.tools ?? []).map((t) => t.name);
-    expect(tools).toEqual(['start_review', 'list_reviews', 'open_review', 'wait_for_feedback', 'submit_replies', 'close_review']);
+    expect(tools).toEqual(['start_review', 'list_reviews', 'open_review', 'wait_for_feedback', 'add_notes', 'submit_replies', 'close_review']);
 
     const started = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'start_review', arguments: { path: '/repo' } } }, signal);
     expect(join).toHaveBeenCalledWith('/repo', { forceNew: false, open: true });
     const startedText = (started?.result as { content: { text: string }[] } | undefined)?.content[0].text ?? '';
     expect(JSON.parse(startedText)).toEqual({
       reviewId: 'rev-1', reused: false, invited: false, url: 'http://127.0.0.1:4173/#r=/repo', browser: { status: 'opened' }, activeBatchId: null,
-      target: { mode: 'uncommitted' },
+      target: { mode: 'uncommitted' }, notesWanted: false,
       next: 'The review is open in the user\'s browser. Call wait_for_feedback to wait for the reviewer.',
     });
     expect(startedText).not.toContain('secret-token');
@@ -283,14 +284,14 @@ describe('agent MCP server', () => {
     const { client, join } = makeClient();
     const handle = createMcpHandler(client, '1');
     const signal = new AbortController().signal;
-    join.mockResolvedValueOnce({ reviewId: 'rev-1', url: 'http://x/', reused: false, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'ssh' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main' });
+    join.mockResolvedValueOnce({ reviewId: 'rev-1', url: 'http://x/', reused: false, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'ssh' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false });
     const skipped = JSON.parse(text(await handle(call('start_review', { new: true, openBrowser: false }), signal))) as { next: string };
     expect(join).toHaveBeenCalledWith('.', { forceNew: true, open: false });
     expect(skipped.next).toBe('The browser did not open: share url with the user. Call wait_for_feedback to wait for the reviewer.');
-    join.mockResolvedValueOnce({ reviewId: 'rev-1', url: null, reused: true, invited: false, activeBatchId: 'b-1', browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main' });
+    join.mockResolvedValueOnce({ reviewId: 'rev-1', url: null, reused: true, invited: false, activeBatchId: 'b-1', browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false });
     expect(JSON.parse(text(await handle(call('start_review', {}), signal)))).toEqual({
       reviewId: 'rev-1', reused: true, invited: false, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' }, activeBatchId: 'b-1',
-      target: { mode: 'uncommitted' },
+      target: { mode: 'uncommitted' }, notesWanted: false,
       next: 'The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link. A feedback batch is waiting: call wait_for_feedback to receive it.',
     });
     const invalid = await handle(call('start_review', { new: 'yes' }), signal);
@@ -304,11 +305,11 @@ describe('agent MCP server', () => {
     const invitation = `00000000-0000-4000-8000-000000000001.${'c'.repeat(43)}`;
     join.mockResolvedValueOnce({
       reviewId: 'rev-1', url: null, reused: true, invited: true, activeBatchId: null, browser: { status: 'skipped', reason: 'reviewer-connected' },
-      target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+      target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
     });
     expect(JSON.parse(text(await handle(call('start_review', { path: '/repo', invite: invitation }), signal)))).toEqual({
       reviewId: 'rev-1', reused: true, invited: true, url: null, browser: { status: 'skipped', reason: 'reviewer-connected' }, activeBatchId: null,
-      target: { mode: 'uncommitted' },
+      target: { mode: 'uncommitted' }, notesWanted: false,
       next: 'You joined the review the user started in the page; it holds their comments. '
         + 'The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link. Call wait_for_feedback to wait for the reviewer.',
     });

@@ -92,7 +92,8 @@ function harness() {
   const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
   const create = () => createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load, save, list: async () => [] },
+    storage: { load, save, list: async () => [], summaries: async () => [] },
+    notesEnabled: () => false,
     snapshotTree: async () => null,
     compareTrees: async () => [],
     capture: async (_path: string, _target: CompareTarget) => ({
@@ -165,7 +166,7 @@ describe('review status for the agent', () => {
     const summary = {
       reviewId, repoId: 'repo', repoPath: '/repo', branch: 'main',
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-      closed: false, activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false,
+      closed: false, activeBatchId: null, batchDelivered: false, rounds: 0, openComments: 0, reviewerConnected: false, notesWanted: false,
       target: { mode: 'uncommitted' },
     };
     expect(await service.status(reviewId, agentToken)).toEqual(summary);

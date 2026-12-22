@@ -3,11 +3,9 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ReviewerError } from '../../../application/review-errors';
-import type { ReviewGit } from '../../../application/review';
 import type { Branches, StackLayer } from '../../../application/review-model';
 import type { Commits } from '../../../domain/agent-review';
 import type { CompareTarget, Mode } from '../../../domain/types';
-import { parseDiff } from './parse';
 import { newFilePatch } from './untracked';
 
 export { ReviewerError } from '../../../application/review-errors';
@@ -142,6 +140,15 @@ async function diffRange(repo: string, mode: Mode, base?: string, head?: string)
   return { from: format === 'sha256' ? EMPTY_TREES.sha256 : EMPTY_TREES.sha1, unborn: true };
 }
 
+/** The commits a target compares: null where a side is not a commit (an unborn repository, or the working tree). */
+export async function commitsOf(repo: string, target: CompareTarget): Promise<{ base: string | null; head: string | null }> {
+  const { from, to, unborn } = await diffRange(repo, target.mode, target.base, target.head);
+  return {
+    base: unborn ? null : await resolveCommit(repo, from) ?? null,
+    head: to === undefined ? null : await resolveCommit(repo, to) ?? null,
+  };
+}
+
 async function rangePatch(repo: string, { from, to }: Range): Promise<string> {
   if (to) return (await run(repo, ['diff', ...PATCH_FORMAT, from, to])).stdout;
   const tracked = await run(repo, ['diff', ...PATCH_FORMAT, from]);
@@ -270,9 +277,9 @@ export async function listBranches(repo: string): Promise<Branches> {
 /** Files larger than this are not sent to the page to expand their hidden lines. */
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
-/** The lines of a file in the working tree (the new side of every review), by its path from the repository's
- *  top folder as the diff names it. Refuses anything that resolves outside the working tree or inside .git. */
-export async function readWorkingFile(repo: string, path: string): Promise<string[]> {
+/** Where a file of the working tree is on disk, by its path from the repository's top folder as the diff names it.
+ *  Refuses anything that resolves outside the working tree or inside .git, and anything but a file. */
+export async function workingFile(repo: string, path: string): Promise<string> {
   await assertGitRepo(repo);
   const top = await realpath((await run(repo, ['rev-parse', '--show-toplevel'])).stdout.trim());
   let file: string;
@@ -284,9 +291,14 @@ export async function readWorkingFile(repo: string, path: string): Promise<strin
   const inside = relative(top, file);
   if (!inside || inside.startsWith('..') || isAbsolute(inside) || inside.split(sep)[0] === '.git')
     throw new ReviewerError(`${path} is not in the working tree`);
-  const info = await stat(file);
-  if (!info.isFile()) throw new ReviewerError(`${path} is not a file`);
-  if (info.size > MAX_FILE_BYTES) throw new ReviewerError(`${path} is too large to show`);
+  if (!(await stat(file)).isFile()) throw new ReviewerError(`${path} is not a file`);
+  return file;
+}
+
+/** The lines of a file in the working tree, the new side of every review. */
+export async function readWorkingFile(repo: string, path: string): Promise<string[]> {
+  const file = await workingFile(repo, path);
+  if ((await stat(file)).size > MAX_FILE_BYTES) throw new ReviewerError(`${path} is too large to show`);
   const lines = (await readFile(file, 'utf8')).split('\n');
   if (lines.at(-1) === '') lines.pop();
   return lines;
@@ -310,10 +322,3 @@ export async function readFileAtRef(repo: string, path: string, ref: string): Pr
   if (lines.at(-1) === '') lines.pop();
   return lines;
 }
-
-export const reviewGit: ReviewGit = {
-  readDiff: async (repo, query) => parseDiff(await getRawDiff(repo, query.mode, query.base, query.head)),
-  readFile: (repo, path, ref) => (ref ? readFileAtRef(repo, path, ref) : readWorkingFile(repo, path)),
-  currentBranch,
-  listBranches,
-};
