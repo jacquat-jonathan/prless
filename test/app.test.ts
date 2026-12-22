@@ -16,11 +16,11 @@ afterEach(async () => {
 
 async function setup(
   files: Record<string, string> = { 'a.txt': 'one\n' },
-  options: Omit<Parameters<typeof createApp>[0], 'dataDir'> = {},
+  options: Omit<Parameters<typeof createApp>[0], 'dataDir' | 'key'> & { key?: string | null } = {},
 ) {
   const repo = await makeTmpRepo(files);
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-data-'));
-  const app = createApp({ dataDir, ...options });
+  const app = createApp({ key: null, dataDir, ...options });
   const port = await app.start(0);
   closers.push(() => app.close());
   const base = `http://127.0.0.1:${port}`;

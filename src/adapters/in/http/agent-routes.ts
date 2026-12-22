@@ -11,6 +11,9 @@ import type { CompareTarget, Verdict } from '../../../domain/types';
 
 type AgentReviews = ReturnType<typeof createAgentReviews>;
 type Dependencies = {
+  key: string | null;
+  /** Refuses a request without the server's key. */
+  requireKey: (request: IncomingMessage) => void;
   reviews: AgentReviews;
   registerRepo: (path: string) => Promise<string>;
   /** The canonical top level of the checkout holding a path. */
@@ -61,15 +64,15 @@ function target(value: unknown): CompareTarget {
 
 const reviewerActions = { resolved: 'resolve', open: 'reopen' } satisfies Record<string, CommentStatusAction>;
 
-/** The reviewer page of a review; the token rides in the fragment, which browsers never send to a server. */
-function reviewerUrl(host: string | undefined, repoId: string, reviewId: string, reviewerToken: string): string {
+/** The reviewer page of a review; the token and the server's key ride in the fragment, which browsers never send to a server. */
+function reviewerUrl(host: string | undefined, repoId: string, reviewId: string, reviewerToken: string, key: string | null): string {
   const url = new URL('/', `http://${host}`);
   url.search = new URLSearchParams({ repo: repoId, review: reviewId }).toString();
-  url.hash = new URLSearchParams({ reviewer: reviewerToken }).toString();
+  url.hash = new URLSearchParams({ reviewer: reviewerToken, ...(key === null ? {} : { key }) }).toString();
   return url.href;
 }
 
-export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBody, send }: Dependencies) {
+export function createAgentRoutes({ key, requireKey, reviews, registerRepo, checkoutRoot, readBody, send }: Dependencies) {
   function token(request: IncomingMessage): string {
     return /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
   }
@@ -81,12 +84,13 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       response.setHeader('cache-control', 'no-store');
       if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: PROTOCOL, pid: process.pid });
       if (method === 'POST' && path === '/api/agent/reviews') {
+        requireKey(request);
         const { path: supplied, target: requested } = object(await readBody(request));
         const repoPath = await checkoutRoot(resolve(requiredString(supplied, 'Repository path')));
         const repoId = await registerRepo(repoPath);
         const joined = await reviews.join(repoId, repoPath, requested === undefined ? undefined : target(requested));
         const { agentToken, reviewerToken, reviewId } = joined;
-        const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken);
+        const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken, key);
         return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch });
       }
       const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target|claim)|\/rounds\/([^/]+))?$/.exec(path);
@@ -111,7 +115,7 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       if (action === 'reviewer-link') {
         object(await readBody(request));
         const { reviewerToken, repoId } = await reviews.issueReviewerLink(id, bearer);
-        return send(response, 200, { reviewId: id, url: reviewerUrl(request.headers.host, repoId, id, reviewerToken) });
+        return send(response, 200, { reviewId: id, url: reviewerUrl(request.headers.host, repoId, id, reviewerToken, key) });
       }
       if (action === 'send') {
         const { ids } = object(await readBody(request));

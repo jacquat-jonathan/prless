@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ReviewerError } from '../../../application/review-errors';
 import type { ReviewOperation, ReviewResult } from '../../../application/review-launch';
-import { isRunning, readServerInfo, serverInfoFile } from './server-info';
+import { KEY_HEADER, serverKey } from '../filesystem/server-key';
+import { PROTOCOL, serverHealth, readServerInfo, serverInfoFile } from './server-info';
 import { createBrowserOpener, type OpenBrowser } from '../os/browser-opener';
 
 type LocalReviewServer = {
@@ -22,7 +23,7 @@ export function defaultDataDir(platform = process.platform, env = process.env, h
 }
 
 export function createLocalReview({ createApp, assertGitRepo, openBrowser = createBrowserOpener({ background: true }) }: {
-  createApp: (options: { dataDir: string }) => LocalReviewServer;
+  createApp: (options: { dataDir: string; key: string }) => LocalReviewServer;
   assertGitRepo: (path: string) => Promise<void>;
   /** Skips headless sessions (SSH, CI, no display) and PRLESS_NO_OPEN; the URL is printed either way. */
   openBrowser?: OpenBrowser;
@@ -33,18 +34,21 @@ export function createLocalReview({ createApp, assertGitRepo, openBrowser = crea
     const path = resolve(repoPath);
     await assertGitRepo(path); // fail fast with a readable message
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const key = serverKey(dataDir);
     const infoFile = serverInfoFile(dataDir);
     const finish = (r: ReviewResult) => {
       if (opts.open ?? true) void openBrowser(r.url);
       return r;
     };
-    const urlFor = (port: number, id: string) => `http://127.0.0.1:${port}/?repo=${id}`;
+    const urlFor = (port: number, id: string) => `http://127.0.0.1:${port}/?repo=${id}#key=${key}`;
 
     const info = readServerInfo(dataDir);
-    if (info && info !== 'corrupt' && (await isRunning(info))) {
+    const health = info && info !== 'corrupt' ? await serverHealth(info.port) : null;
+    // A server of another version stays up for its open pages; this one starts beside it.
+    if (info && info !== 'corrupt' && health?.pid === info.pid && health.protocol === PROTOCOL) {
       const res = await fetch(`http://127.0.0.1:${info.port}/api/repos`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', [KEY_HEADER]: key },
         body: JSON.stringify({ path }),
       });
       const body = (await res.json()) as { id?: string; error?: string };
@@ -52,7 +56,7 @@ export function createLocalReview({ createApp, assertGitRepo, openBrowser = crea
       return finish({ url: urlFor(info.port, body.id), port: info.port, repoId: body.id, reused: true });
     }
 
-    const app = createApp({ dataDir });
+    const app = createApp({ dataDir, key });
     let port: number;
     try {
       port = await app.start(opts.preferredPort ?? PREFERRED_PORT);

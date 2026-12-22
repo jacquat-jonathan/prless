@@ -1,3 +1,4 @@
+import { PROTOCOL } from '../src/adapters/out/local/server-info';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,7 @@ it('enforces the authenticated agent protocol and keeps reviewer mutations attac
   const repo = await makeTmpRepo({ 'a.txt': 'before\n' });
   const other = await makeTmpRepo({ 'other.txt': 'other\n' });
   await writeFile(join(repo.dir, 'a.txt'), 'new material\n');
-  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80 });
   const port = await app.start();
   try {
     await writeFile(join(dataDir, 'server.json'), JSON.stringify({ port, pid: process.pid }));
@@ -153,7 +154,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
   const plain = await mkdtemp(join(tmpdir(), 'reviewer-not-git-'));
   const link = join(dataDir, 'linked-checkout');
   await symlink(repo.dir, link);
-  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80 });
   const port = await app.start();
   try {
     const prefix = `http://127.0.0.1:${port}`;
@@ -165,7 +166,7 @@ it('joins at the canonical checkout root and lets the agent read status and mint
       expect(response.status, JSON.stringify(value)).toBe(status);
       return value;
     }
-    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: 3, pid: process.pid });
+    expect(await request('/api/agent/health', 200, null)).toEqual({ protocol: PROTOCOL, pid: process.pid });
     const root = await realpath(repo.dir);
     const fromSub = await request('/api/agent/reviews', 201, null, 'POST', { path: join(repo.dir, 'sub') });
     const fromLink = await request('/api/agent/reviews', 201, null, 'POST', { path: link });
@@ -232,7 +233,7 @@ it('joins a branch review and lets only the reviewer change its range between ba
   await repo.git('add', '-A');
   await repo.git('commit', '-q', '-m', 'feature');
   await repo.write('a.txt', 'dirty\n');
-  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80 });
   const port = await app.start();
   try {
     const prefix = `http://127.0.0.1:${port}`;
@@ -296,7 +297,7 @@ it('takes reply outcomes and a round summary on submit, and still the old reply 
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-outcomes-'));
   const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
   await repo.write('a.txt', 'changed\n');
-  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80 });
   const port = await app.start();
   try {
     const prefix = `http://127.0.0.1:${port}`;
@@ -365,7 +366,7 @@ it('lets the agent close a review without a verdict, never with one', async () =
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-close-'));
   const repo = await makeTmpRepo({ 'a.txt': 'base\n' });
   await repo.write('a.txt', 'changed\n');
-  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80 });
   const port = await app.start();
   try {
     const prefix = `http://127.0.0.1:${port}`;
@@ -415,7 +416,7 @@ it('lets the agent close a review without a verdict, never with one', async () =
 async function servedReview(files: Record<string, string>, target?: unknown) {
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-rounds-'));
   const repo = await makeTmpRepo(files);
-  const app = createApp({ dataDir, agentWaitMs: 80 });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80 });
   const port = await app.start();
   const prefix = `http://127.0.0.1:${port}`;
   async function request(path: string, status: number, token: string | null, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
@@ -542,7 +543,7 @@ it('shows a round of a branch review in which the agent committed its fix', asyn
 async function classicServer(files: Record<string, string>, options: { storage?: Parameters<typeof createApp>[0]['storage'] } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-agent-invite-'));
   const repo = await makeTmpRepo(files);
-  const app = createApp({ dataDir, agentWaitMs: 80, ...options });
+  const app = createApp({ key: null, dataDir, agentWaitMs: 80, ...options });
   const port = await app.start();
   const prefix = `http://127.0.0.1:${port}`;
   let lastHeaders = new Headers();
@@ -706,7 +707,7 @@ it('swaps an invitation for an agent token once, from the review\'s checkout, an
       authorization: `Bearer ${next.reviewerToken}`,
     });
     expect(JSON.parse(await server.stored(next.reviewId))).not.toHaveProperty('invitationDigest');
-    const restarted = createApp({ dataDir: server.dataDir });
+    const restarted = createApp({ key: null, dataDir: server.dataDir });
     const port = await restarted.start();
     try {
       const response = await fetch(`http://127.0.0.1:${port}/api/agent/reviews/${next.reviewId}/claim`, {

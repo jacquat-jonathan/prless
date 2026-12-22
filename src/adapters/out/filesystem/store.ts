@@ -56,8 +56,8 @@ export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewSto
     const raw = encodeReview(review);
     const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      await files.mkdir(dir, { recursive: true });
-      await files.writeFile(tmp, raw, { flag: 'wx' });
+      await files.mkdir(dir, { recursive: true, mode: 0o700 });
+      await files.writeFile(tmp, raw, { flag: 'wx', mode: 0o600 });
       await files.rename(tmp, file);
     } catch (cause) {
       await files.rm(tmp, { force: true }).catch(() => undefined);

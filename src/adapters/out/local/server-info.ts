@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isRecord } from '../../../contracts/review-value';
 
 /** The protocol this version of the server speaks; a server with another one is left alone and replaced. */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 export type ServerInfo = { port: number; pid: number };
 export type ServerHealth = { protocol: number; pid: number };

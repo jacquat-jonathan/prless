@@ -1,4 +1,4 @@
-import { api, subscribe } from '../adapters/out/http/api';
+import { api, setServerKey, subscribe } from '../adapters/out/http/api';
 import { createAgentClient } from '../adapters/out/http/agent-client';
 import { createSession } from '../application/session';
 import type { Query } from '../application/review-model';
@@ -10,6 +10,21 @@ type SavedView = { repoId?: string; mode?: 'uncommitted' | 'branch'; base?: stri
  *  fragment, which browsers never send to a server, and leave the address bar on load. */
 function agentReviewUrl({ repoId, reviewId, reviewerToken, invitation }: AgentInvitation): string {
   return `/?${new URLSearchParams({ repo: repoId, review: reviewId })}#${new URLSearchParams({ reviewer: reviewerToken, invitation })}`;
+}
+
+const KEY = 'reviewer.key';
+
+/** The server's key from the link, or the one an earlier link brought: it is kept for this origin, so a bookmarked page
+ *  still opens. Returns whether the fragment held one, to be taken out of the address bar. */
+function takeServerKey(fragment: URLSearchParams): boolean {
+  const given = fragment.get('key');
+  let kept: string | null = null;
+  try {
+    if (given) localStorage.setItem(KEY, given);
+    kept = localStorage.getItem(KEY);
+  } catch { /* unavailable */ }
+  setServerKey(given ?? kept);
+  return given !== null;
 }
 
 /** Assemble one browser session and exchange URL capabilities for tab-local storage. */
@@ -28,9 +43,13 @@ export function createBrowserSession({ navigate = (url: string) => location.assi
     }
   } catch { /* unavailable or malformed */ }
   const params = new URLSearchParams(location.search);
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const keyed = takeServerKey(fragment);
+  const cleanAddress = () => history.replaceState(null, '', `${location.pathname}${location.search}`);
   const reviewId = params.get('review');
   const preferred = params.get('repo') ?? (reviewId ? undefined : saved.repoId);
   if (!reviewId) {
+    if (keyed) cleanAddress();
     const sameRepo = !preferred || preferred === saved.repoId;
     const query: Query = {
       mode: saved.mode ?? 'uncommitted',
@@ -40,7 +59,6 @@ export function createBrowserSession({ navigate = (url: string) => location.assi
   }
   const key = `reviewer.agent.${reviewId}`;
   const invitationKey = `reviewer.invitation.${reviewId}`;
-  const fragment = new URLSearchParams(location.hash.slice(1));
   const token = fragment.get('reviewer');
   const offered = fragment.get('invitation');
   // Only an invitation to this review is kept; any other is dropped with the fragment.
@@ -49,7 +67,7 @@ export function createBrowserSession({ navigate = (url: string) => location.assi
     if (token) sessionStorage.setItem(key, token);
     if (invitation) sessionStorage.setItem(invitationKey, invitation);
   } catch { /* unavailable */ }
-  if (token !== null || offered !== null) history.replaceState(null, '', `${location.pathname}${location.search}`);
+  if (keyed || token !== null || offered !== null) cleanAddress();
   let stored = '';
   let storedInvitation = '';
   try {

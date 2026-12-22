@@ -1,3 +1,4 @@
+import { KEY_HEADER, serverKey } from '../src/adapters/out/filesystem/server-key';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -326,7 +327,7 @@ async function invite(repoDir: string, query = '') {
   const { port } = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { port: number };
   const origin = `http://127.0.0.1:${port}`;
   const post = async (path: string, body: unknown) => (await fetch(origin + path, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { [KEY_HEADER]: serverKey(dataDir), 'content-type': 'application/json' }, body: JSON.stringify(body),
   })).json() as Promise<Record<string, string>>;
   const { id } = await post('/api/repos', { path: repoDir });
   await post(`/api/repos/${id}/comments${query}`, { scope: 'overall', text: 'Carried over' });

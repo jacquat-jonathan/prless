@@ -17,6 +17,8 @@ import { folderPicker, type PickFolder } from '../adapters/out/os/folder-picker'
 
 export function createApp(opts: {
   dataDir: string;
+  /** The server's key (`serverKey(dataDir)`); null, for tests, answers any local request. */
+  key: string | null;
   webDir?: string;
   storage?: ReviewStorage;
   startWatch?: StartWatch;
@@ -63,7 +65,7 @@ export function createApp(opts: {
     waitMs: opts.agentWaitMs,
   });
   return createHttpServer({
-    webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot,
+    webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, key: opts.key,
     pickFolder: opts.pickFolder === undefined ? folderPicker() : opts.pickFolder,
   });
 }

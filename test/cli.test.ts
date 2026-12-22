@@ -1,3 +1,4 @@
+import { KEY_HEADER, serverKey } from '../src/adapters/out/filesystem/server-key';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import net from 'node:net';
 import { createServer } from 'node:http';
@@ -35,10 +36,10 @@ describe('review()', () => {
     const r = await review(repo.dir, { ...base, dataDir: dir, preferredPort: 0 });
     closers.push(r.close!);
     expect(r.reused).toBe(false);
-    expect(r.url).toBe(`http://127.0.0.1:${r.port}/?repo=${r.repoId}`);
+    expect(r.url).toBe(`http://127.0.0.1:${r.port}/?repo=${r.repoId}#key=${serverKey(dir)}`);
     const info = JSON.parse(await readFile(join(dir, 'server.json'), 'utf8'));
     expect(info).toMatchObject({ port: r.port, pid: process.pid });
-    expect((await fetch(`http://127.0.0.1:${r.port}/api/repos`)).status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${r.port}/api/repos`, { headers: { [KEY_HEADER]: serverKey(dir) } })).status).toBe(200);
   });
 
   it('hands the review URL to the browser opener unless opening is turned off', async () => {
@@ -62,7 +63,7 @@ describe('review()', () => {
     const second = await review(b.dir, { ...base, dataDir: dir, preferredPort: 0 });
     expect(second.reused).toBe(true);
     expect(second.port).toBe(first.port);
-    const list = await (await fetch(`http://127.0.0.1:${first.port}/api/repos`)).json();
+    const list = await (await fetch(`http://127.0.0.1:${first.port}/api/repos`, { headers: { [KEY_HEADER]: serverKey(dir) } })).json();
     expect(list.map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining([first.repoId, second.repoId]));
   });
 
@@ -135,11 +136,11 @@ describe('the CLI entry point', () => {
     closers.push(stop!);
     expect(cliProcess.on).toHaveBeenCalledWith('SIGINT', stop);
     const info = JSON.parse(await readFile(join(dir, 'server.json'), 'utf8'));
-    const response = await fetch(`http://127.0.0.1:${info.port}/api/repos`);
+    const response = await fetch(`http://127.0.0.1:${info.port}/api/repos`, { headers: { [KEY_HEADER]: serverKey(dir) } });
     expect(response.ok).toBe(true);
     const repos = await response.json();
     expect(repos).toHaveLength(1);
-    expect(log).toHaveBeenCalledWith(`prless: http://127.0.0.1:${info.port}/?repo=${repos[0].id}`);
+    expect(log).toHaveBeenCalledWith(`prless: http://127.0.0.1:${info.port}/?repo=${repos[0].id}#key=${serverKey(dir)}`);
     expect(log).toHaveBeenCalledWith('Press Ctrl-C to stop.');
 
     const reused = { on: vi.fn(), exit: vi.fn() };
@@ -152,7 +153,7 @@ describe('the CLI entry point', () => {
     await stop!();
     expect(cliProcess.exit).toHaveBeenCalledExactlyOnceWith(0);
     await expect(readFile(join(dir, 'server.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(fetch(`http://127.0.0.1:${info.port}/api/repos`)).rejects.toThrow();
+    await expect(fetch(`http://127.0.0.1:${info.port}/api/repos`, { headers: { [KEY_HEADER]: serverKey(dir) } })).rejects.toThrow();
   });
 
   it('opens the review URL by default', async () => {

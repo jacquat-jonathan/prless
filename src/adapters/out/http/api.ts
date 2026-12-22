@@ -6,8 +6,16 @@ import { isAgentInvitation } from '../../../contracts/http/agent-value';
 import { decodeHttpError, isAck, isBranches, isDiff, isEdited, isFileLines, isPickedRepo, isRegistered, isRepos } from '../../../contracts/http/review-response';
 export type { Branches, DiffResponse, NewComment, Query, RepoInfo } from '../../../contracts/http/review-contract';
 
+/** The server's key, given to the page in its link; kept in memory here and added to every request. */
+let key: string | null = null;
+export function setServerKey(value: string | null) {
+  key = value;
+}
+
 export async function call<T>(url: string, valid: (body: unknown) => body is T, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const headers = new Headers(init?.headers);
+  if (key !== null) headers.set('x-prless-key', key);
+  const res = await fetch(url, key === null ? init : { ...init, headers });
   const body: unknown = await res.json().catch(() => undefined);
   if (!res.ok) throw decodeHttpError(body, res.status, res.statusText);
   if (!valid(body)) throw new Error('Reviewer server returned an invalid response.');
@@ -50,7 +58,7 @@ export const api = {
 
 /** Calls onChange whenever the server reports that the repo changed. Returns an unsubscribe function. */
 export function subscribe(repoId: string, onChange: () => void): () => void {
-  const es = new EventSource(`${r(repoId)}/events`);
+  const es = new EventSource(`${r(repoId)}/events${key === null ? '' : `?${new URLSearchParams({ key })}`}`);
   es.addEventListener('changed', () => onChange());
   // The initial open closes the race between the first read and establishing the stream;
   // subsequent opens reconcile changes missed while disconnected.

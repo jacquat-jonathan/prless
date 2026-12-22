@@ -1,3 +1,4 @@
+import { KEY_HEADER, serverKey } from '../src/adapters/out/filesystem/server-key';
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -58,7 +59,7 @@ it('registers the current repository by default and accepts a dash-prefixed path
     const dashPath = await shell(binary, ['--no-open', '--', '-project'], { cwd: root, env, timeout: 10_000 });
     expect(dashPath.stderr).toBe('');
     expect(dashPath.stdout).toContain('(added to the prless server that is already running)');
-    const repos = await (await fetch(`http://127.0.0.1:${server.port}/api/repos`)).json();
+    const repos = await (await fetch(`http://127.0.0.1:${server.port}/api/repos`, { headers: { [KEY_HEADER]: serverKey(dir) } })).json();
     expect(repos).toEqual(expect.arrayContaining([expect.objectContaining({ path: nested })]));
     expect(repos).toHaveLength(2);
   } finally {

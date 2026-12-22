@@ -9,7 +9,8 @@ const work = mkdtempSync(join(tmpdir(), 'prless smoke-')); // the space in the p
 const repo = join(work, 'repo');
 const env = { ...process.env, PRLESS_DATA_DIR: join(work, 'data'), PRLESS_NO_OPEN: '1' };
 // npm and the installed command are .cmd files on Windows, which only a shell can start.
-const quote = value => (windows ? `"${value}"` : value);
+// Paths are quoted for it; plain words are not, because a quoted `"npm"` makes npm.cmd look for itself in the current folder.
+const quote = value => (windows && !/^[\w-]+$/.test(value) ? `"${value}"` : value);
 const run = (command, args, cwd = process.cwd()) =>
   execFileSync(quote(command), args.map(quote), { cwd, env, encoding: 'utf8', shell: windows, stdio: ['ignore', 'pipe', 'inherit'] });
 const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo });

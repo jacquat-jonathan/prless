@@ -9,6 +9,7 @@ import {
   isAgentClaim, isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait, parseInvitation,
 } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
+import { KEY_HEADER, serverKey } from '../filesystem/server-key';
 import { PROTOCOL, readServerInfo, serverHealth } from '../local/server-info';
 import { takeStartLock } from '../local/start-lock';
 import { writePrivateFile } from '../filesystem/agent-store';
@@ -86,9 +87,9 @@ class AgentHttpError extends Error {
 
 async function request<T>(
   origin: string, method: 'GET' | 'POST', path: string, body: unknown, valid: (value: unknown) => value is T,
-  token?: string, signal?: AbortSignal,
+  token?: string, signal?: AbortSignal, key?: string,
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = key === undefined ? {} : { [KEY_HEADER]: key };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
   const timeout = AbortSignal.timeout(25_000);
@@ -293,7 +294,7 @@ export function createAgentClient(configuredDataDir: string, { checkoutRoot, ope
           return { ...reused, url, browser: await show(url, open) };
         }
       }
-      const joined = await request(origin, 'POST', '', { path: resolve(path), ...(requested ? { target: requested } : {}) }, isAgentJoin);
+      const joined = await request(origin, 'POST', '', { path: resolve(path), ...(requested ? { target: requested } : {}) }, isAgentJoin, undefined, undefined, serverKey(dataDir));
       checkLink(origin, joined.reviewId, joined.url);
       await writeBinding({
         reviewId: joined.reviewId, agentToken: joined.agentToken,

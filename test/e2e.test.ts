@@ -37,23 +37,24 @@ describe('review command, end to end', () => {
       const url = new URL(await cli.url);
       const origin = url.origin;
       const id = url.searchParams.get('repo')!;
+      const key = { 'x-prless-key': new URLSearchParams(url.hash.slice(1)).get('key')! };
 
       const page = await fetch(`${origin}/`);
       expect(page.status).toBe(200);
       expect(await page.text()).toContain('<div id="app">');
 
-      const repos = await (await fetch(`${origin}/api/repos`)).json();
+      const repos = await (await fetch(`${origin}/api/repos`, { headers: key })).json();
       expect(repos.map((r: { id: string }) => r.id)).toContain(id);
 
       const q = '?mode=uncommitted';
       const post = await fetch(`${origin}/api/repos/${id}/comments${q}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { ...key, 'content-type': 'application/json' },
         body: JSON.stringify({ scope: 'overall', text: 'looks risky' }),
       });
       expect(post.status).toBe(200);
 
-      const diff = await (await fetch(`${origin}/api/repos/${id}/diff${q}`)).json();
+      const diff = await (await fetch(`${origin}/api/repos/${id}/diff${q}`, { headers: key })).json();
       expect(diff.files.map((f: { path: string; status: string }) => [f.path, f.status])).toEqual(
         expect.arrayContaining([['src/A.kt', 'modified'], ['NEW.md', 'added']]),
       );

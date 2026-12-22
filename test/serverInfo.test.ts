@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { isRunning, readServerInfo, serverHealth } from '../src/adapters/out/local/server-info';
+import { isRunning, PROTOCOL, readServerInfo, serverHealth } from '../src/adapters/out/local/server-info';
 import { isStaleLock, startLockFile, takeStartLock } from '../src/adapters/out/local/start-lock';
 import { runDoctor } from '../src/adapters/in/cli/commands';
 
@@ -24,7 +24,7 @@ describe('server record', () => {
   });
 
   it('counts a server as running only when it is the recorded process', async () => {
-    let body = JSON.stringify({ protocol: 3, pid: 42 });
+    let body = JSON.stringify({ protocol: PROTOCOL, pid: 42 });
     const server = http.createServer((_, res) => res.end(body));
     await new Promise<void>((ok) => { server.listen(0, '127.0.0.1', ok); });
     const { port } = server.address() as AddressInfo;

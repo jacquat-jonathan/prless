@@ -96,9 +96,10 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(daemon).not.toBe(process.pid);
     expect((await stat(join(dataDir, 'agent-bindings', `${reviewId}.json`))).mode & 0o777).toBe(0o600);
 
+    const key = { 'x-prless-key': new URLSearchParams(url.hash.slice(1)).get('key')! };
     async function http(path: string, body?: unknown, token = reviewerToken) {
       const response = await fetch(url.origin + path, body === undefined
-        ? { headers: { authorization: `Bearer ${token}` } }
+        ? { headers: { ...key, authorization: `Bearer ${token}` } }
         : { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const value = await response.json();
       expect(response.ok, JSON.stringify(value)).toBe(true);

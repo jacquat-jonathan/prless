@@ -2,6 +2,7 @@ import { readFile, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApp } from './server';
+import { serverKey } from '../adapters/out/filesystem/server-key';
 import { writePrivateFile } from '../adapters/out/filesystem/agent-store';
 
 type ServerInfo = { port: number; pid: number };
@@ -18,7 +19,7 @@ async function readInfo(path: string): Promise<Partial<ServerInfo>> {
 export async function startAgentDaemon(dataDir: string) {
   const metadata = join(dataDir, 'server.json');
   const previous = join(dataDir, 'agent-server-port.json');
-  const app = createApp({ dataDir });
+  const app = createApp({ dataDir, key: serverKey(dataDir) });
   let port: number;
   try {
     port = await app.start((await readInfo(previous)).port ?? 0);
