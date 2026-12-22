@@ -87,15 +87,15 @@ describe('stacks', () => {
 
   it('order layers by commits, not by name, on both sides of HEAD', async () => {
     const repo = await makeTmpRepo({ 'a.txt': 'a\n' });
-    for (const name of ['z', 'm', 'head', 'y', 'b']) {
+    for (const name of ['z', 'm', 'here', 'y', 'b']) {
       await repo.git('switch', '-qc', name);
       await commit(repo, name);
     }
     await repo.git('branch', 'y-alias', 'y');
     await repo.git('branch', 'at-trunk', 'main');
-    await repo.git('switch', '-q', 'head');
-    await repo.git('branch', 'head-alias');
-    expect(await names(repo)).toEqual(['z', 'm', 'head', 'y', 'b']);
+    await repo.git('switch', '-q', 'here');
+    await repo.git('branch', 'here-alias');
+    expect(await names(repo)).toEqual(['z', 'm', 'here', 'y', 'b']);
   });
 
   it('keep one chain when branches part above HEAD, and leave out branches beside it', async () => {
