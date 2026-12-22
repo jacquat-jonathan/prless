@@ -67,12 +67,14 @@ function CommentItem({ c, nested, children }: { c: Comment; nested: boolean; chi
   const collapsed = !nested && c.status === 'resolved' && !expanded && !editing && !replying;
   const showInlineReply = !editing && !nested && !collapsed && (c.status === 'answered' || agentReplies.length > 0);
   const where = commentPlace(c);
+  const link = c.anchor?.side === 'new' && !c.outdated ? ctx.editorLink?.(c.anchor.path, c.anchor.startLine) : undefined;
   if (collapsed) {
     return (
       <div class={`comment resolved collapsed${c.outdated ? ' outdated' : ''}`}>
         <div class="meta">
           <button class="collapse-toggle" aria-expanded={false} onClick={() => setExpanded(true)}>▸</button>
           {where && <span class="where">{where}</span>}
+          {c.label && <span class={`badge label-${c.label}`}>{c.label}</span>}
           <span class="badge">resolved</span>
           {c.outdated && <span class="badge warn">outdated</span>}
           <span class="resolved-preview" onClick={() => setExpanded(true)}>{c.text}</span>
@@ -90,7 +92,8 @@ function CommentItem({ c, nested, children }: { c: Comment; nested: boolean; chi
         {!nested && c.status === 'resolved' && (
           <button class="collapse-toggle" aria-expanded={true} title="Collapse resolved comment" onClick={() => setExpanded(false)}>▾</button>
         )}
-        {where && <span class="where">{where}</span>}
+        {where && (link ? <a class="where" href={link} title="Open this line in your editor">{where}</a> : <span class="where">{where}</span>)}
+        {c.label && <span class={`badge label-${c.label}`}>{c.label}</span>}
         {c.status === 'sent' && <span class="badge">sent</span>}
         {c.status === 'answered' && <span class={answeredBadge.class}>{answeredBadge.label}</span>}
         {c.status === 'resolved' && <span class="badge">resolved</span>}
@@ -107,15 +110,17 @@ function CommentItem({ c, nested, children }: { c: Comment; nested: boolean; chi
           initial={editing.text}
           onTextChange={(text) => ctx.setTextDraft(key, text)}
           submitLabel="Save"
+          initialLabel={c.label}
+          code={c.anchor?.side === 'new' ? c.anchor.code : undefined}
           onCancel={() => ctx.cancelTextDraft(key)}
-          onSubmit={async (t) => {
-            await ctx.editComment(c.id, t);
+          onSubmit={async (t, label) => {
+            await (label === undefined ? ctx.editComment(c.id, t) : ctx.editComment(c.id, t, label));
           }}
         />
       ) : (
         <div class="question">
           <span class="author-label">You</span>
-          <Markdown class="text md" text={c.text} />
+          <Markdown class="text md" text={c.text} original={c.anchor?.side === 'new' ? c.anchor.code : undefined} />
         </div>
       )}
       {agentReplies.map((reply) => (

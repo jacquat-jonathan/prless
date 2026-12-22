@@ -17,6 +17,8 @@ If the user gives you an invitation (text with `--invite <review-id>.<code>` or 
    - `browser.status` is `"opened"`: tell the user the review is open in their browser and give the `reviewId`.
    - The browser did not open (`skipped` or `failed`) and `url` is set: **send the `url` and `reviewId` to the user immediately**.
    - `url` is `null`: the review is already open in the user's browser. If they lost the tab, call `open_review({ reviewId })` for a fresh link.
+   - `browser.reason` is `"page-open"`: the review announced itself in the prless page the user has open. Say so and give the `reviewId`.
+   - `notesWanted` is `true`: first do [Notes on your own changes](#notes-on-your-own-changes).
 2. Call `wait_for_feedback({ reviewId })` in a loop:
    - If it returns `{ kind: "pending" }`, call `wait_for_feedback` again.
    - If it returns `{ kind: "batch", batchId, feedback }`, address each comment in `feedback.comments`, then call `submit_replies({ reviewId, batchId, replies, summary })` (see [Replies](#replies-outcomes-and-a-summary)) and resume waiting.
@@ -25,16 +27,26 @@ If the user gives you an invitation (text with `--invite <review-id>.<code>` or 
 
 ### Option B — CLI (`prless --agent`)
 1. Run `prless --agent join <repo-path>` **without `--wait`** in the foreground. It reuses the checkout's open review if there is one and opens it in the browser; stderr has the review URL (or says the review is already open in the browser) and whether the browser opened; stdout has `{"kind":"joined","reviewId":"...","reused":...,"activeBatchId":...,"browser":{...}}`.
+   If it has `"notesWanted": true`, first do [Notes on your own changes](#notes-on-your-own-changes).
 2. Start `prless --agent wait <reviewId>` **in the background** (`run_in_background: true`).
-3. **Send the review URL and `reviewId` to the user only if the browser did not open.** Otherwise tell them the review is open in their browser.
+3. **Send the review URL and `reviewId` to the user only if the browser did not open.** With the reason `page-open`, the review announced itself in the page the user has open. Otherwise tell them the review is open in their browser.
 4. When a batch arrives (`{"kind":"batch",...,"feedbackPath":"..."}`), read `feedbackPath`, address the comments, write a replies file `{"replies":[{"commentId":"...","text":"...","outcome":"fixed"}],"summary":"..."}`, run `prless --agent submit <reviewId> --batch <batchId> --replies <file>`, and resume `prless --agent wait <reviewId>` in the background.
 5. If `wait` prints `{"kind":"closed",...}`, see [When the review closes](#when-the-review-closes).
 6. If `wait` prints `{"kind":"superseded",...}`, another wait took over: do not restart it.
+
+### Notes on your own changes
+Only when `notesWanted` is `true`; the user turned it on. Read your diff as a reviewer would and mark the few places that deserve a closer look: risk, an assumption, a trade-off. Do not describe what the code plainly does.
+Call `add_notes({ reviewId, notes })`, or write `notes` to a file and run `prless --agent note <reviewId> --notes <file>`. Each note is `{ path, line, endLine?, side?, text }` on lines the diff shows. Then wait for feedback.
+
+### Reading a batch
+- `label: "blocking"` must be fixed, `"nit"` is optional, `"question"` wants an answer rather than a change.
+- `suggestion: { path, startLine, endLine, original, replacement }` is an exact change: replace those lines with `replacement`, character for character. Use `original` to find them if they moved. If you disagree, change nothing there and reply why.
 
 ### Replies, outcomes and a summary
 - Give every reply an `outcome`: `fixed` when you changed the code, `wont-fix` when you leave it as it is (say why), `question` when you need the reviewer's answer before you can act.
 - After a `question`, expect the reviewer's answer as a reply in the next batch; its `thread` holds your question.
 - Send a one-paragraph Markdown `summary` of the round with each submission: what you changed and what is left. At most 4000 characters.
+- If you ran tests, lint or a build, report them truthfully as `checks: [{ name, status, detail? }]` with status `passed`, `failed` or `skipped`. Never list a check you did not run.
 
 ### When the review closes
 The closed result has `closedBy`, `verdict` and `note`. Read the `note` when there is one, then:

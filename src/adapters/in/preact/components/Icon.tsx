@@ -11,6 +11,9 @@ const PATHS = {
   expand: 'M12 4v16 M8 8l4-4l4 4 M8 16l4 4l4-4',
   sidebar: 'M4 5h16v14H4z M9 5v14',
   invite: 'M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8z M3 20a6 6 0 0 1 12 0 M19 8v6 M16 11h6',
+  history: 'M4 12a8 8 0 1 0 2.5-5.8 M4 4v4h4 M12 8v4l3 2',
+  editor: 'M14 5h5v5 M19 5l-8 8 M17 14v5H5V7h5',
+  commit: 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z M3 12h6 M15 12h6',
 } as const;
 
 export type IconName = keyof typeof PATHS;

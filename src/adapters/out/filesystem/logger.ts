@@ -9,7 +9,7 @@ export const logFilePath = (dataDir: string) => join(dataDir, 'prless.log');
  *  Never log repository source code, comment bodies or auth tokens. */
 export function appendLog(dataDir: string, level: 'INFO' | 'WARN' | 'ERROR', message: string, now = () => new Date().toISOString()): void {
   try {
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const file = logFilePath(dataDir);
     if (existsSync(file) && statSync(file).size >= MAX_LOG_BYTES) {
       renameSync(file, `${file}.1`);

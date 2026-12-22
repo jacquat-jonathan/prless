@@ -11,7 +11,7 @@ afterEach(() => { cleanup(); sessionStorage.clear(); localStorage.clear(); histo
 const POLL = { timeout: 4000 };
 const round = (number: number, answered: boolean, extra: object = {}) => ({
   batchId: `batch-${number}`, number, sentRevisionId: `sent-${number}`, submittedRevisionId: answered ? `answer-${number}` : null, summary: null,
-  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: answered ? '2026-01-01T10:05:00.000Z' : null, replies: 2, comparable: answered, ...extra,
+  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: answered ? '2026-01-01T10:05:00.000Z' : null, replies: 2, comparable: answered, checks: [], ...extra,
 });
 const reply = (outcome: 'fixed' | 'question') => ({ id: `reply-${outcome}`, commentId: 'one', batchId: 'batch-1', revisionId: 'answer-1', author: 'agent' as const, text: 'Done', outcome });
 
@@ -34,7 +34,7 @@ function page({ permission = 'granted' as NotificationPermission, attentive = fa
     window: { isSecureContext: true, focus: vi.fn() },
   });
   const agent: AgentReview = { id: 'review', repoId: 'repo', closed: false, closure: null, target: { mode: 'uncommitted' }, activeBatchId: 'batch-1', awaitingAgent: false, revisions: [], replies: [], rounds: [round(1, false)] };
-  const api = { inspect: vi.fn().mockResolvedValue(agent), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
+  const api = { inspect: vi.fn().mockResolvedValue(agent), send: vi.fn(), close: vi.fn(), dismissNotes: vi.fn(), setTarget: vi.fn(), round: vi.fn() };
   api.round.mockResolvedValue({ kind: 'changes', batchId: 'batch-1', number: 1, sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', files: [] });
   const client: SessionClient = {
     repos: vi.fn().mockResolvedValue([{ id: 'repo', path: '/repo', name: 'Repository' }]),

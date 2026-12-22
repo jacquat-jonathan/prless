@@ -3,7 +3,7 @@ import { isAgentClosure, isAgentPublication, isAgentReview, isAgentRoundChanges,
 import type { NewComment, Query } from '../../../contracts/http/review-contract';
 import { isComment } from '../../../contracts/review-value';
 import { call } from './api';
-import { isAck, isDiff, isEdited } from '../../../contracts/http/review-response';
+import { isAck, isDiff, isEdited, isImage } from '../../../contracts/http/review-response';
 import type { SessionClient } from '../../../application/review-client';
 import { missingReviewerToken } from '../../../application/session';
 import { ReviewHttpError } from '../../../contracts/http/review-response';
@@ -27,9 +27,14 @@ export function createAgentClient(reviewId: string, token: string, base: Session
     fileLines: undefined,
     // An agent review is the place an invitation leads to; it does not invite another agent.
     inviteAgent: undefined,
+    // The range is the review's, and its rounds say what changed since the last look.
+    commits: undefined,
+    markLookedAt: undefined,
+    changesSince: undefined,
+    image: (repo, q, file, side) => request(`${path(repo, 'image', q)}&${new URLSearchParams({ path: file, side })}`, isImage),
     diff: (repo, q) => request(path(repo, 'diff', q), value => isDiff(value, isComment)),
     addComment: (repo, q, comment: NewComment) => request(path(repo, 'comments', q), isComment, 'POST', comment),
-    editComment: (repo, q, id, text) => request(path(repo, `comments/${encodeURIComponent(id)}`, q), value => isEdited(value, isComment), 'PATCH', { text }),
+    editComment: (repo, q, id, text, label) => request(path(repo, `comments/${encodeURIComponent(id)}`, q), value => isEdited(value, isComment), 'PATCH', { text, label }),
     deleteComment: (repo, q, id) => request(path(repo, `comments/${encodeURIComponent(id)}`, q), isAck, 'DELETE'),
     changeCommentStatus: (repo, q, ids, action) => {
       if (action === 'confirmCopy') return Promise.reject(new Error('Send feedback to the agent instead.'));
@@ -52,6 +57,7 @@ export function createAgentClient(reviewId: string, token: string, base: Session
     send: (ids: string[]) => request(`${root}/send`, isAgentPublication, 'POST', { ids }),
     close: (input: { verdict: Verdict; note?: string }) => request(`${root}/close`, isAgentClosure, 'POST', input),
     setTarget: (target: Query) => request(`${root}/target`, isAgentTarget, 'POST', target),
+    dismissNotes: (ids: string[]) => request(`${root}/dismiss-notes`, isAck, 'POST', { ids }),
     /** What the agent changed in one answered round. */
     round: (batchId: string) => request(`${root}/rounds/${encodeURIComponent(batchId)}`, isAgentRoundChanges),
   };

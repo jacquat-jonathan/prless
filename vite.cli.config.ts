@@ -15,7 +15,7 @@ export default defineConfig({
     ssr: true,
     outDir: 'dist/cli',
     emptyOutDir: true,
-    target: 'node20',
+    target: 'node22',
     rollupOptions: {
       input: {
         cli: 'src/bootstrap/cli.ts',

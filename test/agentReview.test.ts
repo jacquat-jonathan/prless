@@ -31,7 +31,8 @@ function harness({ waitMs = 1_000 }: { waitMs?: number | null } = {}) {
   const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
   const create = (pendingTransactions = new Map<string, Promise<unknown>>()) => createAgentReviews({
     pendingTransactions,
-    storage: { load, save, list: async () => [] },
+    storage: { load, save, list: async () => [], summaries: async () => [] },
+    notesEnabled: () => false,
     snapshotTree: async () => null,
     compareTrees: async () => [],
     capture,
@@ -243,7 +244,7 @@ it('keeps matching viewed hashes and persists the removal of stale markers', asy
   const files = [file, { ...file, path: 'stale.ts', hash: 'changed' }];
   setup.capture.mockResolvedValue({ files, branch: 'topic', patch: 'working patch', commits: { base: null, tip: null } });
   expect(await service.snapshot(reviewId, reviewerToken)).toEqual({
-    files, branch: 'topic', viewed: { 'kept.ts': 'stable' }, comments: [],
+    files, branch: 'topic', viewed: { 'kept.ts': 'stable' }, comments: [], notes: [],
   });
   expect(setup.data.get(reviewId)?.viewed).toEqual({ 'kept.ts': 'stable' });
   setup.save.mockClear();
@@ -341,7 +342,7 @@ it('uses the live checkout for snapshots and freezes the anchored comment in the
   setup.capture.mockResolvedValue({ files, branch: 'feature', patch: 'relocated patch', commits: { base: null, tip: null } });
   setup.reanchor.mockReturnValue(relocated);
   expect(await service.snapshot(reviewId, reviewerToken)).toEqual({
-    files, viewed: {}, branch: 'feature', comments: [relocated],
+    files, viewed: {}, branch: 'feature', comments: [relocated], notes: [],
   });
   expect(setup.reanchor).toHaveBeenLastCalledWith(thread, files);
   const { batchId, revisionId } = await service.send(reviewId, reviewerToken, [thread.id]);

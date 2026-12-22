@@ -1,5 +1,9 @@
-#!/bin/sh
-# Runs prless from anywhere, including via npx or a global npm install.
-SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
-DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
-exec node "$DIR/dist/cli/cli.mjs" "$@"
+#!/usr/bin/env node
+// Runs prless from anywhere, including through npx, a global npm install and npm's Windows launchers.
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 22)) {
+  console.error(`prless needs Node.js 22.22 or later; this is ${process.versions.node}.`);
+  process.exit(1);
+}
+const { runCli } = await import('../dist/cli/cli.mjs');
+await runCli();

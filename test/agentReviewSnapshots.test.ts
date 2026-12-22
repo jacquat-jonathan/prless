@@ -26,7 +26,8 @@ function harness() {
   const save = vi.fn(async (review: ReviewSession) => { data.set(review.id, structuredClone(review)); });
   const service = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load, save, list: async () => [] },
+    storage: { load, save, list: async () => [], summaries: async () => [] },
+    notesEnabled: () => false,
     capture,
     snapshotTree,
     compareTrees,
@@ -176,15 +177,15 @@ describe('rounds', () => {
     expect(reviewRounds(review)).toStrictEqual([
       {
         batchId: 'batch-1', number: 1, sentRevisionId: 'sent-1', submittedRevisionId: 'answer-1', summary: 'Renamed.',
-        sentAt: '2026-01-02T10:01:00.000Z', answeredAt: '2026-01-02T10:07:00.000Z', replies: 2, comparable: true,
+        sentAt: '2026-01-02T10:01:00.000Z', answeredAt: '2026-01-02T10:07:00.000Z', replies: 2, checks: [], comparable: true,
       },
       {
         batchId: 'batch-2', number: 2, sentRevisionId: 'sent-2', submittedRevisionId: 'answer-2', summary: null,
-        sentAt: '2026-01-02T10:11:00.000Z', answeredAt: '2026-01-02T10:17:00.000Z', replies: 1, comparable: true,
+        sentAt: '2026-01-02T10:11:00.000Z', answeredAt: '2026-01-02T10:17:00.000Z', replies: 1, checks: [], comparable: true,
       },
       {
         batchId: 'batch-3', number: 3, sentRevisionId: 'sent-3', submittedRevisionId: null, summary: null,
-        sentAt: '2026-01-02T10:21:00.000Z', answeredAt: null, replies: 0, comparable: false,
+        sentAt: '2026-01-02T10:21:00.000Z', answeredAt: null, replies: 0, checks: [], comparable: false,
       },
     ]);
   });

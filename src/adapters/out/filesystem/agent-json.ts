@@ -1,8 +1,9 @@
 import { AgentStorageError } from '../../../application/review-errors';
 import {
-  checkTarget, isReplyOutcome, isVerdict, MAX_TEXT_LENGTH, sameTarget,
+  areChecks, checkTarget, isReplyOutcome, isVerdict, MAX_TEXT_LENGTH, sameTarget,
   type AgentReply, type AgentReplyInput, type Batch, type Closure, type Commits, type ReviewSession, type Revision,
 } from '../../../domain/agent-review';
+import type { AgentNote } from '../../../domain/notes';
 import type { CompareTarget } from '../../../domain/types';
 import { isComment, isNonemptyString, isRecord } from '../../../contracts/review-value';
 
@@ -65,7 +66,11 @@ function isBatch(value: unknown, schema: Schema): value is Batch {
   const { submission } = value;
   return submission === undefined || (isRecord(submission) && isId(submission.revisionId)
     && Array.isArray(submission.replies) && submission.replies.every(reply => isReplyInput(reply, schema))
-    && isSummary(submission.summary, schema));
+    && isSummary(submission.summary, schema) && (submission.checks === undefined || (schema.current && areChecks(submission.checks))));
+}
+function isNote(value: unknown): value is AgentNote {
+  return isRecord(value) && (value.dismissed === undefined || typeof value.dismissed === 'boolean') && isNonemptyString(value.text)
+    && isComment({ id: value.id, scope: 'line', anchor: value.anchor, text: value.text, status: 'open', outdated: false, createdAt: value.createdAt });
 }
 
 function hasValidBatchHistory(batches: Batch[], revisionIds: Set<string>): boolean {
@@ -130,6 +135,8 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     throw new AgentStorageError('Saved agent review uses an unsupported version. The original file was preserved.');
   }
   const schema = { current: version === 3 };
+  const { notes } = value;
+  if (notes !== undefined && !(schema.current && Array.isArray(notes) && notes.every(isNote))) return invalid();
   const reviewerDigests = reviewerDigestsOf(value);
   if (!reviewerDigests) return invalid();
   const { repoId, repoPath, agentDigest, invitationDigest, closed, closure, target, comments, versions, viewed, revisions, batches, replies } = value;
@@ -157,7 +164,7 @@ export function decodeAgentReview(raw: string, id: string): ReviewSession {
     ...(invitationDigest === undefined ? {} : { invitationDigest: invitationDigest as string }),
   };
   if (schema.current) {
-    return { ...common, closure: closure as Closure | null, target: target as CompareTarget, revisions, batches, replies };
+    return { ...common, closure: closure as Closure | null, target: target as CompareTarget, revisions, batches, replies, ...(notes ? { notes } : {}) };
   }
   // An older review compared uncommitted changes throughout and was closed, if at all, by the reviewer.
   const uncommitted: CompareTarget = { mode: 'uncommitted' };

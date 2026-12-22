@@ -4,6 +4,8 @@ import type {
 } from './agent-contract';
 import { isComment, isNonemptyString, isRecord } from '../review-value';
 import { isFileDiff } from './review-response';
+import type { AgentNoteInput } from '../../domain/notes';
+import type { Check } from '../../domain/types';
 
 export function isAgentId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
@@ -30,11 +32,33 @@ export function decodeTarget(value: unknown): CompareTarget | undefined {
 }
 
 /** A target as the server reports it: a known mode, a base exactly in branch mode, nonempty refs. */
-function isTarget(value: unknown): value is CompareTarget {
+export function isTarget(value: unknown): value is CompareTarget {
   const target = decodeTarget(value);
   if (!target || (target.mode !== 'uncommitted' && target.mode !== 'branch')) return false;
   const { base, head } = target;
   return (target.mode === 'branch' ? isNonemptyString(base) : base === undefined) && (head === undefined || isNonemptyString(head));
+}
+
+const isLine = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 1;
+
+/** Notes as an agent writes them, without unknown keys; undefined unless there is at least one and all are well formed. */
+export function decodeNotes(value: unknown): AgentNoteInput[] | undefined {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const notes: AgentNoteInput[] = [];
+  for (const entry of value as unknown[]) {
+    if (!isRecord(entry)) return undefined;
+    const { path, line, endLine, side, text } = entry;
+    if (!isNonemptyString(path) || !isLine(line) || (endLine !== undefined && !isLine(endLine))
+      || (side !== undefined && side !== 'old' && side !== 'new') || typeof text !== 'string' || !text.trim()) return undefined;
+    notes.push({ path, line: line as number, text, ...(endLine === undefined ? {} : { endLine: endLine as number }), ...(side ? { side } : {}) });
+  }
+  return notes;
+}
+
+const CHECK_VALUES: readonly unknown[] = ['passed', 'failed', 'skipped'];
+export function isChecks(value: unknown): value is Check[] {
+  return Array.isArray(value) && value.every(check => isRecord(check) && isNonemptyString(check.name) && CHECK_VALUES.includes(check.status)
+    && (check.detail === undefined || isNonemptyString(check.detail)));
 }
 
 const OUTCOME_VALUES: readonly unknown[] = ['fixed', 'wont-fix', 'question'];
@@ -77,7 +101,7 @@ function isRound(value: unknown): value is AgentRound {
     && isAgentId(value.sentRevisionId) && (value.submittedRevisionId === null || isAgentId(value.submittedRevisionId))
     && (value.summary === null || typeof value.summary === 'string')
     && isTime(value.sentAt) && (value.answeredAt === null || isTime(value.answeredAt))
-    && isCount(value.replies) && typeof value.comparable === 'boolean';
+    && isCount(value.replies) && isChecks(value.checks) && typeof value.comparable === 'boolean';
 }
 
 /** The changes of one round, or word that they cannot be shown. */
@@ -111,7 +135,12 @@ export function isAgentJoin(value: unknown): value is AgentJoin {
   return isRecord(value) && isAgentId(value.reviewId) && isAgentToken(value.agentToken)
     && typeof value.url === 'string' && URL.canParse(value.url)
     && isNonemptyString(value.repoId) && isNonemptyString(value.repoPath)
-    && isTarget(value.target) && isNonemptyString(value.branch);
+    && isTarget(value.target) && isNonemptyString(value.branch)
+    && typeof value.notesWanted === 'boolean' && typeof value.pageOpen === 'boolean';
+}
+
+export function isNotesAdded(value: unknown): value is { added: number } {
+  return isRecord(value) && isCount(value.added);
 }
 
 /** The parts of an invitation, `<review id>.<code>`; the code is a token, whose alphabet has no dot. */
@@ -133,16 +162,22 @@ export function isAgentClaim(value: unknown): value is AgentClaim {
 }
 
 export function isAgentReviewerLink(value: unknown): value is AgentReviewerLink {
-  return isRecord(value) && isAgentId(value.reviewId) && typeof value.url === 'string' && URL.canParse(value.url);
+  return isRecord(value) && isAgentId(value.reviewId) && typeof value.url === 'string' && URL.canParse(value.url)
+    && typeof value.pageOpen === 'boolean';
 }
 
-export function isAgentStatus(value: unknown): value is AgentStatus {
-  return isRecord(value) && isAgentId(value.reviewId) && isNonemptyString(value.repoId)
+/** What every description of a review holds, for the agent and for the page's list. */
+export function isAgentSummary(value: Record<string, unknown>): boolean {
+  return isAgentId(value.reviewId) && isNonemptyString(value.repoId)
     && isNonemptyString(value.repoPath) && isNonemptyString(value.branch)
     && isTime(value.createdAt) && isTime(value.updatedAt) && typeof value.closed === 'boolean'
     && (value.activeBatchId === null || isAgentId(value.activeBatchId)) && typeof value.batchDelivered === 'boolean'
-    && isCount(value.rounds) && isCount(value.openComments) && typeof value.reviewerConnected === 'boolean'
-    && isTarget(value.target);
+    && isCount(value.rounds) && isCount(value.openComments) && isTarget(value.target);
+}
+
+export function isAgentStatus(value: unknown): value is AgentStatus {
+  return isRecord(value) && isAgentSummary(value)
+    && typeof value.reviewerConnected === 'boolean' && typeof value.notesWanted === 'boolean';
 }
 
 function isThread(value: unknown): boolean {

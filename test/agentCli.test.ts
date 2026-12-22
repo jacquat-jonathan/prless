@@ -82,7 +82,7 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(otherReview.reviewId).not.toBe(joined.reviewId);
     expect(joined).toEqual({
       kind: 'joined', reviewId: expect.any(String), reused: false, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
-      target: { mode: 'uncommitted' }, targetMismatch: false,
+      target: { mode: 'uncommitted' }, targetMismatch: false, notesWanted: false,
     });
     const { reviewId } = joined as { reviewId: string };
     const url = new URL(result.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
@@ -96,9 +96,10 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(daemon).not.toBe(process.pid);
     expect((await stat(join(dataDir, 'agent-bindings', `${reviewId}.json`))).mode & 0o777).toBe(0o600);
 
+    const key = { 'x-prless-key': new URLSearchParams(url.hash.slice(1)).get('key')! };
     async function http(path: string, body?: unknown, token = reviewerToken) {
       const response = await fetch(url.origin + path, body === undefined
-        ? { headers: { authorization: `Bearer ${token}` } }
+        ? { headers: { ...key, authorization: `Bearer ${token}` } }
         : { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const value = await response.json();
       expect(response.ok, JSON.stringify(value)).toBe(true);
@@ -188,7 +189,7 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     const again = await run('join');
     expect(JSON.parse(again.stdout)).toEqual({
       kind: 'joined', reviewId, reused: true, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
-      target: { mode: 'uncommitted' }, targetMismatch: false,
+      target: { mode: 'uncommitted' }, targetMismatch: false, notesWanted: false,
     });
     const url = again.stderr.match(/https?:\/\/\S+/)?.[0] ?? '';
     expect(again.stderr).toContain(`Review ${reviewId} (reused): `);

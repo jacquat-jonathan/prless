@@ -1,6 +1,6 @@
 import { Command, CommanderError } from 'commander';
 import type { ReviewOperation } from '../../../application/review-launch';
-import { runDoctor, runLogs, runSetup, runStatus, runStop } from './commands';
+import { cleanOptions, runClean, runDoctor, runLogs, runSetup, runStatus, runStop } from './commands';
 
 type CliProcess = {
   on(signal: 'SIGINT' | 'SIGTERM', listener: () => Promise<void>): void;
@@ -21,7 +21,7 @@ export function createCli(review: ReviewOperation, agentCommand: () => Command, 
       .argument('[path]', 'Git repository to review', '.')
       .option('--no-open', 'Print the review URL without opening a browser')
       .showHelpAfterError('Run prless --help for usage.')
-      .addHelpText('after', '\nCommands:\n  prless doctor [--fix] Check Node, Git, server health, skill and logs\n  prless setup [--project] Install the local-review AI skill and print MCP setup\n  prless status         Show whether the local server is running\n  prless stop           Stop the running local server\n  prless logs           Show recent local server/CLI logs\n  prless mcp            Start the MCP server (for a folder named mcp: prless ./mcp)\n  prless --agent --help Agent review protocol\n\nExamples:\n  prless                Review the current repository\n  prless ./project --no-open')
+      .addHelpText('after', '\nCommands:\n  prless doctor [--fix] Check Node, Git, server health, skill and logs\n  prless setup [--project] Install the local-review AI skill and print MCP setup\n  prless status         Show whether the local server is running\n  prless stop           Stop the running local server\n  prless logs           Show recent local server/CLI logs\n  prless clean          List finished reviews older than 30 days (--days N); --yes deletes them\n  prless mcp            Start the MCP server (for a folder named mcp: prless ./mcp)\n  prless --agent --help Agent review protocol\n\nExamples:\n  prless                Review the current repository\n  prless ./project --no-open')
       .exitOverride()
       .action(async (path: string, { open }: { open: boolean }) => {
         const r = await review(path, { open });
@@ -56,7 +56,10 @@ export function createCli(review: ReviewOperation, agentCommand: () => Command, 
         const code = await runStatus(extras.dataDir());
         if (code !== 0) cliProcess.exit(code);
       } else if (first === 'stop' && remaining.length === 0 && extras.dataDir) {
-        runStop(extras.dataDir());
+        const code = await runStop(extras.dataDir());
+        if (code !== 0) cliProcess.exit(code);
+      } else if (first === 'clean' && cleanOptions(remaining) && extras.dataDir) {
+        await runClean(extras.dataDir(), cleanOptions(remaining)!);
       } else if (first === 'logs' && remaining.length === 0 && extras.dataDir) {
         runLogs(extras.dataDir());
       } else {

@@ -8,6 +8,7 @@ import { CommentThread } from './CommentThread';
 import { LazyBody } from './LazyBody';
 import type { ViewedProps } from './DiffView';
 import { Icon } from './Icon';
+import { ImageDiff, isImageFile } from './ImageDiff';
 
 export const RANGE_HINT = 'Shift-click another + or line number on the same side to extend the range.';
 
@@ -38,7 +39,7 @@ function ChangeBar({ added, removed }: { added: number; removed: number }) {
 }
 
 /** The header, file-level comments, collapse button and lazy body shared by the Unified and Split views. */
-export function FileFrame(props: { file: FileDiff; index: number; placement: Placement; viewedState?: ViewedProps; children: ComponentChildren }) {
+export function FileFrame(props: { file: FileDiff; index: number; placement: Placement; viewedState?: ViewedProps; whitespaceOnly?: boolean; children: ComponentChildren }) {
   const { file, index, placement, viewedState } = props;
   const ctx = useReview();
   const viewed = !!viewedState && viewedState.viewed[file.path] === file.hash;
@@ -61,6 +62,9 @@ export function FileFrame(props: { file: FileDiff; index: number; placement: Pla
   const draftKey = `file:${file.path}`;
   const composing = ctx.textDrafts[draftKey];
   const label = fileLabel(file);
+  // Where the first change is, for the editor; a deleted file has nothing to open.
+  const firstLine = file.hunks[0]?.lines.find((line) => line.kind !== 'context' && line.newNo !== undefined)?.newNo ?? file.hunks[0]?.lines[0]?.newNo ?? 1;
+  const editor = file.status === 'deleted' ? null : ctx.editorLink?.(file.path, firstLine);
   const cut = file.path.lastIndexOf('/');
   return (
     <section class={`file${viewed ? ' viewed' : ''}`} id={`file-${index}`} ref={sectionRef}>
@@ -81,6 +85,11 @@ export function FileFrame(props: { file: FileDiff; index: number; placement: Pla
         <span class="plus">+{file.added}</span>
         <span class="minus">−{file.removed}</span>
         <ChangeBar added={file.added} removed={file.removed} />
+        {editor && (
+          <a class="icon-link" href={editor} aria-label={`Open ${file.path} in your editor`} title="Open in your editor">
+            <Icon name="editor" />
+          </a>
+        )}
         {!ctx.readOnly && (
           <button class="icon-button" aria-label="Comment on whole file" title="Comment on whole file" onClick={() => ctx.openTextDraft(draftKey)}>
             <Icon name="comment" />
@@ -104,8 +113,8 @@ export function FileFrame(props: { file: FileDiff; index: number; placement: Pla
             initial={composing.text}
             onTextChange={(text) => ctx.setTextDraft(draftKey, text)}
             onCancel={() => ctx.cancelTextDraft(draftKey)}
-            onSubmit={async (t) => {
-              await ctx.addFileComment(file.path, t);
+            onSubmit={async (t, label) => {
+              await (label ? ctx.addFileComment(file.path, t, label) : ctx.addFileComment(file.path, t));
             }}
           />
         </div>
@@ -115,7 +124,8 @@ export function FileFrame(props: { file: FileDiff; index: number; placement: Pla
           <CommentThread comments={placement.fileComments} />
         </div>
       )}
-      {file.status === 'binary' && <div class="binary-note">Binary file, not shown.</div>}
+      {ctx.loadImage && isImageFile(file) ? <LazyBody><ImageDiff file={file} load={ctx.loadImage} /></LazyBody> : file.status === 'binary' && <div class="binary-note">Binary file, not shown.</div>}
+      {props.whitespaceOnly && <div class="binary-note">Only whitespace changed; hidden by your settings.</div>}
       {open && file.hunks.length > 0 && <LazyBody>{props.children}</LazyBody>}
       {placement.orphans.length > 0 && (
         <div class="row-extra pad">

@@ -12,7 +12,7 @@ afterEach(async () => {
 describe('static files', () => {
   it('returns a build instruction when no page is present', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'reviewer-data-'));
-    const app = createApp({ dataDir, webDir: dataDir });
+    const app = createApp({ key: null, dataDir, webDir: dataDir });
     const port = await app.start();
     closers.push(() => app.close());
     const res = await fetch(`http://127.0.0.1:${port}/`);
@@ -24,7 +24,7 @@ describe('static files', () => {
     const web = await mkdtemp(join(tmpdir(), 'reviewer-web-'));
     await writeFile(join(web, 'index.html'), '<div id="app"></div>');
     await mkdir(join(web, 'assets'));
-    const app = createApp({ dataDir: await mkdtemp(join(tmpdir(), 'reviewer-data-')), webDir: web });
+    const app = createApp({ key: null, dataDir: await mkdtemp(join(tmpdir(), 'reviewer-data-')), webDir: web });
     const port = await app.start(0);
     closers.push(() => app.close());
     const res = await fetch(`http://127.0.0.1:${port}/assets`);

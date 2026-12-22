@@ -1,148 +1,39 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Query } from '../../../application/review-model';
-import { CommentBox } from './components/CommentBox';
-import { CompareBar, RepoPicker } from './components/Toolbar';
-import { StackBar } from './components/StackBar';
-import { CommentThread } from './components/CommentThread';
-import { AgentRounds } from './components/AgentRounds';
-import { RoundPicker } from './components/RoundPicker';
-import { RoundBody } from './components/RoundBody';
-import { DiffView } from './components/DiffView';
-import { PromptDialog } from './components/PromptDialog';
-import { SendBatchDialog } from './components/SendBatchDialog';
-import { InviteAgentDialog } from './components/InviteAgentDialog';
-import { InvitationPanel } from './components/InvitationPanel';
-import { AgentStatus } from './components/AgentStatus';
-import { CloseReviewDialog } from './components/CloseReviewDialog';
-import { ClosureNote } from './components/ClosureNote';
-import { SettingsDialog } from './components/SettingsDialog';
-import { AnswerBanner, announcement } from './components/AnswerBanner';
-import { createNotifier, type Notifier, type NotificationState } from './notifier';
-import { ShortcutsDialog } from './components/ShortcutsDialog';
-import { buildCommands, keyLabel, paletteItems, useShortcuts } from './commands';
-import { CommandPalette } from './components/CommandPalette';
-import { FileList } from './components/FileList';
-import { Icon } from './components/Icon';
-import { promptOptions, recordRecentBase, useSettings, type Layout, type Settings } from './settings';
-import { ReviewContext, type ReviewCtx } from './review-context';
 import { missingReviewerToken, type Session } from '../../../application/session';
-import { reviewViewModel } from './view-model';
+import { isSha } from '../../../domain/prompt';
+import { buildCommands, keyLabel, useShortcuts } from './commands';
+import { AnswerBanner } from './components/AnswerBanner';
+import { ClosureNote } from './components/ClosureNote';
+import type { CommitRange } from './components/CommitBar';
+import { Dialogs, type DialogName } from './components/Dialogs';
+import { InvitationPanel } from './components/InvitationPanel';
+import { RoundBody } from './components/RoundBody';
+import { StackBar } from './components/StackBar';
+import { TopBar } from './components/TopBar';
+import { WorkspaceNotices } from './components/WorkspaceNotices';
+import { editorLink } from './editor';
+import { useWorkspace, type Hub } from './hub';
 import { jumpToFileIndex } from './navigation';
-import { describeTarget, type AgentReview } from '../../../domain/agent-review';
+import { createNotifier, type NotificationState, type Notifier } from './notifier';
+import { ReviewBody, shallowEqual } from './ReviewBody';
+import type { ReviewCtx } from './review-context';
+import { recordRecentBase, useSettings, type Layout } from './settings';
+import { useAttention } from './useAttention';
+import { reviewViewModel } from './view-model';
 
-const shallowEqual = (a: unknown[], b: unknown[]) =>
-  a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
-
-function ReviewBody({ session, locked, showResolved, onShowResolved, settings, onSettings, agent }: { session: Session; locked: boolean; showResolved: boolean; onShowResolved: (show: boolean) => void; settings: Settings; onSettings: (change: Partial<Settings>) => void; agent?: AgentReview }) {
-  const { layout, collapseViewed } = settings;
-  const [, render] = useState(0);
-  useLayoutEffect(
-    () =>
-      session.subscribeSelector(
-        (state) => [state.data, state.draft, state.textDrafts, state.error, state.repoId, state.query],
-        () => render((n) => n + 1),
-        shallowEqual,
-      ),
-    [session],
-  );
-  const {
-    repoId,
-    query,
-    data,
-    error,
-    draft,
-    comments: visible,
-    overall,
-    gone,
-    textDrafts,
-  } = reviewViewModel(session, showResolved);
-  const ctx: ReviewCtx = {
-    comments: visible,
-    replies: agent?.replies,
-    draft,
-    textDrafts,
-    beginDraft: session.beginDraft,
-    setDraftText: session.setDraftText,
-    cancelDraft: session.cancelDraft,
-    submitDraft: session.submitDraft,
-    openTextDraft: session.openTextDraft,
-    setTextDraft: session.setTextDraft,
-    cancelTextDraft: session.cancelTextDraft,
-    addFileComment: (path, text) => session.submitTextDraft(`file:${path}`, { scope: 'file', path, text }),
-    editComment: session.editComment,
-    replyTo: session.replyTo,
-    deleteComment: session.deleteComment,
-    changeStatus: session.changeStatus,
-    loadLines: session.loadFileLines,
-  };
-  return (
-    <ReviewContext.Provider value={ctx}>
-      <div class="layout">
-        <FileList
-          files={data?.files ?? []}
-          comments={visible}
-          viewed={data?.viewed ?? {}}
-          onViewed={session.setViewed}
-          hideViewed={settings.hideViewed}
-          onHideViewed={(hideViewed) => onSettings({ hideViewed })}
-          showResolved={showResolved}
-          onShowResolved={onShowResolved}
-          mode={settings.fileListMode}
-          onModeChange={(fileListMode) => onSettings({ fileListMode })}
-          sidebarWidth={settings.sidebarWidth}
-          onSidebarWidth={(sidebarWidth) => onSettings({ sidebarWidth })}
-          locked={locked}
-        />
-        {/* A closed review is read-only; its filters in the sidebar keep working. */}
-        <fieldset class="content-lock" disabled={locked}>
-        <main class="content">
-          {agent && <AgentRounds rounds={agent.rounds} replies={agent.replies} onShowChanges={(batchId) => void session.showRound(batchId)} />}
-          {textDrafts.overall && (
-            <CommentBox
-              key={`${repoId}:${query.mode}:${query.base ?? ''}:${data?.branch ?? ''}`}
-              initial={textDrafts.overall.text}
-              onTextChange={(text) => session.setTextDraft('overall', text)}
-              onCancel={() => session.cancelTextDraft('overall')}
-              onSubmit={async (text) => {
-                await session.submitTextDraft('overall', { scope: 'overall', text });
-              }}
-            />
-          )}
-          {overall.length > 0 && <CommentThread comments={overall} />}
-          {data ? (
-            <DiffView files={data.files} layout={layout} viewedState={{ viewed: data.viewed, onViewed: session.setViewed, collapseViewed }} />
-          ) : (
-            !error && <div class="empty">Loading…</div>
-          )}
-          {gone.length > 0 && (
-            <section class="file">
-              <header class="file-head">
-                <span class="path">Unplaced comments</span>
-              </header>
-              <div class="row-extra pad">
-                <CommentThread comments={gone} />
-              </div>
-            </section>
-          )}
-        </main>
-        </fieldset>
-      </div>
-    </ReviewContext.Provider>
-  );
-}
-
-export function App({ session, notifier: given }: { session: Session; notifier?: Notifier }) {
+/** The page of one review. With a hub it also shows, and switches to, everything else there is to review. */
+export function App({ session, notifier: given, hub }: { session: Session; notifier?: Notifier; hub?: Hub }) {
   const [, render] = useState(0);
   const [notifier] = useState(() => given ?? createNotifier());
   const [permission, setPermission] = useState<NotificationState>(() => notifier.permission());
   const askPermission = () => void notifier.request().then(setPermission);
-  // Set while an answer arrived that the reviewer has not looked at yet, for the tab title.
-  const [unseen, setUnseen] = useState(false);
   const [settings, updateSettings] = useSettings();
   const baseTrigger = useRef<HTMLButtonElement>(null);
   const { layout } = settings;
   const setLayout = (l: Layout) => updateSettings({ layout: l });
-  const [dialog, setDialog] = useState<'prompt' | 'send-batch' | 'close-review' | 'invite' | 'settings' | 'shortcuts' | 'palette' | null>(null);
+  const [dialog, setDialog] = useState<DialogName | null>(null);
+  const { repos: allRepos, notices } = useWorkspace(hub, settings.openInThisTab);
   const [showResolved, setShowResolved] = useState(true);
   useEffect(() => {
     const off = session.subscribeSelector(
@@ -158,6 +49,7 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
   }, [session]);
   const vm = reviewViewModel(session, showResolved);
   const { repoId, query, repos, branches, data, error, open, agent, agentMode, agentError, agentBusy, bindingMissing, reviewId, round } = vm;
+  const knownRepos = allRepos ?? repos;
   // A file to bring into view once all changes are back, after "Open in all changes" in a round.
   const [reveal, setReveal] = useState<string | null>(null);
   useEffect(() => {
@@ -175,13 +67,15 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [round, session]);
+  const isCommit = !!query.base && isSha(query.base);
   const latestRound = agent?.rounds.filter((r) => r.answeredAt !== null).at(-1);
   const answer = vm.answer;
   const answeredRound = answer ? agent?.rounds.find((r) => r.batchId === answer.batchId) : undefined;
   useEffect(() => {
     if (!repoId) return;
     try {
-      localStorage.setItem('reviewer.view', JSON.stringify({ repoId, mode: query.mode, base: query.base }));
+      // Commits are looked at in passing: the next visit starts from the whole branch again.
+      if (!isCommit) localStorage.setItem('reviewer.view', JSON.stringify({ repoId, mode: query.mode, base: query.base }));
     } catch {
       /* unavailable */
     }
@@ -195,9 +89,23 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
         /* unavailable */
       }
     }
-  }, [repoId, query.mode, query.base, agentMode]);
-  const copyPrompt = () => session.copyPrompt((text) => navigator.clipboard.writeText(text), promptOptions(settings));
-  const preview = dialog === 'prompt' ? session.promptPreview(promptOptions(settings)) : null;
+  }, [repoId, query.mode, query.base, agentMode, isCommit]);
+  // The commits shown and the range they were picked from, to go back to.
+  const [narrowed, setNarrowed] = useState<{ repoId: string | null; from: Query; range: CommitRange } | null>(null);
+  const shown = narrowed?.repoId === repoId && isCommit ? narrowed : null;
+  const showCommits = (range: CommitRange) => {
+    setNarrowed({ repoId, from: shown?.from ?? query, range });
+    void session.changeTarget({ mode: 'branch', base: range.commits[range.last].parent!, head: range.commits[range.first].sha });
+  };
+  const leaveCommits = () => {
+    const from = shown?.from ?? { mode: 'uncommitted' as const };
+    setNarrowed(null);
+    void session.changeTarget(from);
+  };
+  const commits = {
+    range: shown?.range ?? null, move: showCommits, leave: leaveCommits,
+    pick: !agentMode && session.listCommits && data ? () => setDialog('commits') : null,
+  };
   const setQuery = (next: Query) => {
     if (next.mode === 'branch' && next.base) {
       updateSettings({ recentBases: recordRecentBase(settings.recentBases, next.base) });
@@ -235,136 +143,55 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
     toggleLayout: () => setLayout(layout === 'split' ? 'unified' : 'split'),
     toggleSidebar: () => updateSettings({ sidebarCollapsed: !settings.sidebarCollapsed }),
     pickBase: !targetLocked && query.mode === 'branch' ? () => baseTrigger.current?.click() : null,
-    toggleRound: !agentMode ? undefined : round || latestRound?.comparable ? () => void session.showLatestRound() : null,
+    toggleRound: !agentMode && !session.markLookedAt ? undefined
+      : round || latestRound?.comparable || data?.lookedAt ? () => void session.showLatestRound() : null,
+    ...(agentMode ? {} : { roundTitle: 'Show what changed since you last looked / back to all changes' }),
+    ...(session.listCommits && !agentMode ? { pickCommits: isCommit ? null : commits.pick } : {}),
+    ...(hub ? { openHistory: () => setDialog('history') } : {}),
+    toggleWhitespace: () => updateSettings({ ignoreWhitespace: !settings.ignoreWhitespace }),
     refresh: () => void session.refresh(),
   });
-  const currentRepo = repos.find((r) => r.id === repoId);
+  const currentRepo = knownRepos.find((r) => r.id === repoId);
   const repoName = currentRepo?.name;
-  // A new answer: marked in the tab title and announced on the desktop, only while the reviewer is elsewhere.
-  const markedRef = useRef<string | null>(null);
-  useEffect(() => {
-    // Each answer once: later polls of the same review must not mark or announce it again.
-    if (!answer || markedRef.current === answer.batchId) return;
-    markedRef.current = answer.batchId;
-    if (!settings.notifyOnAnswer || notifier.isAttentive()) return;
-    setUnseen(true);
-    const round = agent?.rounds.find((r) => r.batchId === answer.batchId);
-    notifier.announce(announcement(agent?.id ?? '', repoName ?? '', answer, round, agent?.replies ?? []), () => {
-      if (round?.comparable) void session.showRound(answer.batchId);
-    });
-  }, [answer, agent, repoName, settings.notifyOnAnswer, notifier, session]);
-  useEffect(() => {
-    if (!unseen) return;
-    const seen = () => {
-      if (notifier.isAttentive()) setUnseen(false);
-    };
-    window.addEventListener('focus', seen);
-    document.addEventListener('visibilitychange', seen);
-    return () => {
-      window.removeEventListener('focus', seen);
-      document.removeEventListener('visibilitychange', seen);
-    };
-  }, [unseen, notifier]);
-  useEffect(() => {
-    const title = repoName ? `${repoName} — prless` : 'prless';
-    document.title = unseen ? `● Agent answered — ${title}` : title;
-  }, [repoName, unseen]);
+  const switchRepo = (id: string) => {
+    // A repository added elsewhere since this session began needs a new one, and so does leaving an agent review.
+    if (hub && (agentMode || !repos.some((r) => r.id === id))) hub.openRepo(id);
+    else session.selectRepo(id);
+  };
+  const linkTo: ReviewCtx['editorLink'] = currentRepo && settings.editor !== 'none'
+    ? (path, line) => editorLink(settings.editor, settings.editorTemplate, currentRepo.path, path, line)
+    : undefined;
+  useAttention({ session, notifier, on: settings.notifyOnAnswer, repoName, notices });
   useShortcuts(commands);
-  if (bindingMissing) return <div class="banner">{missingReviewerToken(reviewId ?? '')}</div>;
+  // The page belongs to the user who owns the review, so it can get a link of its own.
+  const reopen = hub && reviewId && <button onClick={() => hub.openReview(reviewId, true)}>Open it here</button>;
+  if (bindingMissing) return <div class="banner">{missingReviewerToken(reviewId ?? '')} {reopen}</div>;
   // A review the page started waits for the agent that claims its invitation.
   const awaitingAgent = !!agent?.awaitingAgent && !agent.closed;
   return (
     <div class="app">
-      <header class="topbar">
-        <div class="topbar-row">
-          <button
-            class="icon-button"
-            aria-label="File sidebar"
-            aria-pressed={!settings.sidebarCollapsed}
-            title={`${settings.sidebarCollapsed ? 'Show' : 'Hide'} the file sidebar ([)`}
-            onClick={() => updateSettings({ sidebarCollapsed: !settings.sidebarCollapsed })}
-          >
-            <Icon name="sidebar" />
-          </button>
-          {agentMode && <AgentStatus agent={agent ?? null} failed={!!agentError} />}
-          <RepoPicker
-            hideRepo={agentMode}
-            repos={repos}
-            repoId={repoId}
-            branch={data?.branch}
-            onRepo={session.selectRepo}
-            onAddRepo={session.addRepo}
-            onPickRepo={session.pickRepo}
-          />
-          <span class="spacer" />
-          <button class="search-field" aria-label="Search files and commands" title="Command palette" onClick={() => setDialog('palette')}>
-            <Icon name="search" />
-            <span class="search-label">Search…</span>
-            <kbd>{keyLabel(commands.find((c) => c.id === 'palette')!)}</kbd>
-          </button>
-          <button class="quiet with-label" aria-label="General comment" title="Comment on the whole change (c)" disabled={!data || !!agent?.closed || !!round} onClick={() => session.openTextDraft('overall')}>
-            <Icon name="comment" /><span class="label">General comment</span>
-          </button>
-          <button class="icon-button" aria-label="Help and keyboard shortcuts" title="Help and keyboard shortcuts (?)" onClick={() => setDialog('shortcuts')}>
-            <Icon name="help" />
-          </button>
-          <button class="icon-button" aria-label="Settings" title="Theme, font size, diff display… (,)" onClick={() => setDialog('settings')}>
-            <Icon name="settings" />
-          </button>
-          {agentMode ? (
-            <>
-              <button disabled={!agent || agent.closed || agentBusy} onClick={() => setDialog('close-review')}>Close review</button>
-              <button class={`primary with-count${agent?.activeBatchId ? ' agent-waiting' : ''}`} title="Send to agent (s)" aria-label={`Send to agent (${open.length})`} disabled={!agent || agent.closed || !!agent.activeBatchId || agentBusy || open.length === 0} onClick={triggerSendToAgent}>
-                {agent?.activeBatchId ? (
-                  <><span class="spinner" aria-hidden="true" /> Waiting for agent…</>
-                ) : (
-                  <>Send to agent <span class="count">{open.length}</span></>
-                )}
-              </button>
-              {agent?.activeBatchId && settings.notifyOnAnswer && permission === 'default' && (
-                <button class="quiet notify-me" title="Get a desktop notification when the agent answers" onClick={askPermission}>Notify me</button>
-              )}
-            </>
-          ) : (
-            <>
-              <button class="with-label" aria-label="Invite agent" title="Start an agent review with these comments" disabled={!data || !session.canInvite} onClick={() => setDialog('invite')}>
-                <Icon name="invite" /><span class="label">Invite agent</span>
-              </button>
-              <button class="primary with-count" aria-label={`Copy as prompt (${open.length})`} onClick={() => setDialog('prompt')}>
-                <Icon name="copy" /> Copy as prompt <span class="count">{open.length}</span>
-              </button>
-            </>
-          )}
-        </div>
-        <div class="topbar-row subbar">
-          <CompareBar
-            branch={data?.branch}
-            query={query}
-            branches={branches}
-            recentBases={settings.recentBases}
-            baseTriggerRef={baseTrigger}
-            onQuery={setQuery}
-            onRefresh={() => void session.refresh()}
-            disabled={targetLocked}
-            lockedReason={lockedReason}
-            lockedHint={lockedHint}
-          />
-          <span class="spacer" />
-          {agent && <RoundPicker rounds={agent.rounds} current={round?.batchId ?? null} onPick={(batchId) => void session.showRound(batchId)} />}
-          <div class="seg" role="group" aria-label="Layout">
-            <button class={layout === 'unified' ? 'on' : ''} onClick={() => setLayout('unified')}>
-              Unified
-            </button>
-            <button class={layout === 'split' ? 'on' : ''} onClick={() => setLayout('split')}>
-              Split
-            </button>
-          </div>
-        </div>
-      </header>
+      <TopBar
+        session={session}
+        vm={vm}
+        hub={hub}
+        repos={knownRepos}
+        switchRepo={switchRepo}
+        settings={settings}
+        updateSettings={updateSettings}
+        paletteKey={keyLabel(commands.find((c) => c.id === 'palette')!)}
+        permission={permission}
+        askPermission={askPermission}
+        baseTrigger={baseTrigger}
+        target={{ locked: targetLocked, reason: lockedReason, hint: lockedHint, change: setQuery }}
+        commits={commits}
+        openDialog={setDialog}
+        onSend={triggerSendToAgent}
+      />
       {branches?.stack && branches.stack.length >= 2 && (
         <StackBar layers={branches.stack} defaultBase={branches.defaultBase} query={query} onQuery={setQuery} disabled={targetLocked} lockedReason={lockedReason} />
       )}
-      {agentError && <div class="banner" role="alert">{agentError}</div>}
+      {hub && <WorkspaceNotices notices={notices} onOpen={(id) => hub.openReview(id)} onDismiss={hub.workspace.dismiss} />}
+      {agentError && <div class="banner" role="alert">{agentError} {agentError === missingReviewerToken(reviewId ?? '') && reopen}</div>}
       {awaitingAgent && (
         <InvitationPanel
           invitation={session.getState().invitation}
@@ -398,53 +225,29 @@ export function App({ session, notifier: given }: { session: Session; notifier?:
           onSettings={updateSettings}
           onBack={() => void session.showRound(null)}
           onRetry={() => void session.showRound(round.batchId)}
+          editorLink={linkTo}
           onOpenInFull={(path) => {
             setReveal(path);
             void session.showRound(null);
           }}
         />
       ) : (
-        <ReviewBody locked={agentMode && (!agent || agent.closed)} key={`${repoId}:${query.mode}:${query.base ?? ''}:${query.head ?? ''}:${data?.branch ?? ''}`} session={session} showResolved={showResolved} onShowResolved={setShowResolved} settings={settings} onSettings={updateSettings} agent={agent ?? undefined} />
+        <ReviewBody locked={agentMode && (!agent || agent.closed)} key={`${repoId}:${query.mode}:${query.base ?? ''}:${query.head ?? ''}:${data?.branch ?? ''}`} session={session} showResolved={showResolved} onShowResolved={setShowResolved} settings={settings} onSettings={updateSettings} agent={agent ?? undefined} editorLink={linkTo} />
       )}
-      {preview !== null && (
-        <PromptDialog text={preview} count={open.length} onCopy={copyPrompt} onClose={() => setDialog(null)} onEditTemplate={() => setDialog('settings')} />
-      )}
-      {dialog === 'send-batch' && (
-        // A send that settles late closes its own dialog only, never one opened since.
-        <SendBatchDialog comments={open} busy={agentBusy} onSend={(ids) => session.sendToAgent(ids)} onClose={() => setDialog((d) => (d === 'send-batch' ? null : d))} />
-      )}
-      {dialog === 'invite' && data && (
-        <InviteAgentDialog
-          target={describeTarget(query, data.branch)}
-          count={data.comments.filter((comment) => comment.status !== 'resolved').length}
-          onInvite={session.inviteAgent}
-          onClose={() => setDialog((d) => (d === 'invite' ? null : d))}
-        />
-      )}
-      {dialog === 'close-review' && (
-        <CloseReviewDialog
-          activeBatch={!!agent?.activeBatchId}
-          openComments={open.length}
-          busy={agentBusy}
-          onCloseReview={(verdict, note) => session.closeAgentReview(verdict, note)}
-          onClose={() => setDialog((d) => (d === 'close-review' ? null : d))}
-        />
-      )}
-      {dialog === 'palette' && (
-        <CommandPalette
-          items={paletteItems(commands, data?.files ?? [], agentMode ? null : { list: repos, current: repoId, switchTo: (id) => session.activate(id, query) })}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog === 'shortcuts' && <ShortcutsDialog commands={commands} onClose={() => setDialog(null)} />}
-      {dialog === 'settings' && (
-        <SettingsDialog
-          settings={settings}
-          onChange={updateSettings}
-          onClose={() => setDialog(null)}
-          {...(agentMode ? { notifications: { state: permission, request: askPermission } } : {})}
-        />
-      )}
+      <Dialogs
+        dialog={dialog}
+        setDialog={setDialog}
+        session={session}
+        vm={vm}
+        hub={hub}
+        repos={knownRepos}
+        switchRepo={switchRepo}
+        settings={settings}
+        updateSettings={updateSettings}
+        commands={commands}
+        notifications={{ state: permission, request: askPermission }}
+        onPickCommits={showCommits}
+      />
     </div>
   );
 }

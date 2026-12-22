@@ -52,7 +52,7 @@ const test = base.extend<{ environment: Environment }>({
 
 async function readStoredReview(data: string) {
   const directory = join(data, 'repos');
-  const files = (await readdir(directory)).filter(file => file.endsWith('.json'));
+  const files = (await readdir(directory)).filter(file => /^[a-f0-9]{20}\.json$/.test(file));
   expect(files).toHaveLength(1);
   return JSON.parse(await readFile(join(directory, files[0]), 'utf8'));
 }

@@ -1,8 +1,10 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ReviewerError } from '../../../application/review-errors';
 import type { ReviewOperation, ReviewResult } from '../../../application/review-launch';
+import { KEY_HEADER, serverKey } from '../filesystem/server-key';
+import { PROTOCOL, serverHealth, readServerInfo, serverInfoFile } from './server-info';
 import { createBrowserOpener, type OpenBrowser } from '../os/browser-opener';
 
 type LocalReviewServer = {
@@ -20,24 +22,8 @@ export function defaultDataDir(platform = process.platform, env = process.env, h
   return join(env.XDG_DATA_HOME ?? join(home, '.local', 'share'), 'prless');
 }
 
-function readInfo(file: string): { port: number; pid: number } | null {
-  try {
-    return JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-async function alive(port: number): Promise<boolean> {
-  try {
-    return (await fetch(`http://127.0.0.1:${port}/api/repos`, { signal: AbortSignal.timeout(1000) })).ok;
-  } catch {
-    return false;
-  }
-}
-
 export function createLocalReview({ createApp, assertGitRepo, openBrowser = createBrowserOpener({ background: true }) }: {
-  createApp: (options: { dataDir: string }) => LocalReviewServer;
+  createApp: (options: { dataDir: string; key: string }) => LocalReviewServer;
   assertGitRepo: (path: string) => Promise<void>;
   /** Skips headless sessions (SSH, CI, no display) and PRLESS_NO_OPEN; the URL is printed either way. */
   openBrowser?: OpenBrowser;
@@ -47,19 +33,22 @@ export function createLocalReview({ createApp, assertGitRepo, openBrowser = crea
     const dataDir = opts.dataDir ?? defaultDataDir();
     const path = resolve(repoPath);
     await assertGitRepo(path); // fail fast with a readable message
-    mkdirSync(dataDir, { recursive: true });
-    const infoFile = join(dataDir, 'server.json');
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const key = serverKey(dataDir);
+    const infoFile = serverInfoFile(dataDir);
     const finish = (r: ReviewResult) => {
       if (opts.open ?? true) void openBrowser(r.url);
       return r;
     };
-    const urlFor = (port: number, id: string) => `http://127.0.0.1:${port}/?repo=${id}`;
+    const urlFor = (port: number, id: string) => `http://127.0.0.1:${port}/?repo=${id}#key=${key}`;
 
-    const info = readInfo(infoFile);
-    if (info && (await alive(info.port))) {
+    const info = readServerInfo(dataDir);
+    const health = info && info !== 'corrupt' ? await serverHealth(info.port) : null;
+    // A server of another version stays up for its open pages; this one starts beside it.
+    if (info && info !== 'corrupt' && health?.pid === info.pid && health.protocol === PROTOCOL) {
       const res = await fetch(`http://127.0.0.1:${info.port}/api/repos`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', [KEY_HEADER]: key },
         body: JSON.stringify({ path }),
       });
       const body = (await res.json()) as { id?: string; error?: string };
@@ -67,7 +56,7 @@ export function createLocalReview({ createApp, assertGitRepo, openBrowser = crea
       return finish({ url: urlFor(info.port, body.id), port: info.port, repoId: body.id, reused: true });
     }
 
-    const app = createApp({ dataDir });
+    const app = createApp({ dataDir, key });
     let port: number;
     try {
       port = await app.start(opts.preferredPort ?? PREFERRED_PORT);
@@ -75,7 +64,7 @@ export function createLocalReview({ createApp, assertGitRepo, openBrowser = crea
       if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
       port = await app.start(0);
     }
-    writeFileSync(infoFile, JSON.stringify({ port, pid: process.pid }));
+    writeFileSync(infoFile, JSON.stringify({ port, pid: process.pid }), { mode: 0o600 });
     const repoId = await app.registerRepo(path);
     return finish({
       url: urlFor(port, repoId),
@@ -84,7 +73,8 @@ export function createLocalReview({ createApp, assertGitRepo, openBrowser = crea
       reused: false,
       close: async () => {
         await app.close();
-        if (readInfo(infoFile)?.pid === process.pid) rmSync(infoFile, { force: true });
+        const last = readServerInfo(dataDir);
+        if (last && last !== 'corrupt' && last.pid === process.pid) rmSync(infoFile, { force: true });
       },
     });
   };

@@ -1,41 +1,15 @@
 import type { CommentStatusAction } from '../domain/comment';
-import type { Comment, FileDiff } from '../domain/types';
-import type { AgentReview, Closure, Verdict } from '../domain/agent-review';
-import type { AgentRoundChanges } from './agent-review';
+import type { Comment, CommentLabel, FileDiff } from '../domain/types';
+import type { Verdict } from '../domain/agent-review';
 import { buildPrompt, commentsForPrompt, type PromptOptions } from '../domain/prompt';
-import type { Branches, DiffResponse, NewComment, Query, RepoInfo } from './review-model';
-import { startDraft, type Draft } from './draft';
-import type { Side } from './placement';
-
-import type { AgentInvitation, SessionClient } from './review-client';
+import type { FileImage, NewComment, Query } from './review-model';
+import type { SessionClient } from './review-client';
+import { createDraftActions } from './session-drafts';
+import { createRoundActions } from './session-rounds';
+import { message, type SessionOptions, type SessionState } from './session-state';
 export type { SessionClient } from './review-client';
-export type AgentPort = {
-  inspect(): Promise<AgentReview>;
-  send(ids: string[]): Promise<{ batchId: string; revisionId: string }>;
-  /** Closes the review with the reviewer's verdict and an optional note to the agent. */
-  close(input: { verdict: Verdict; note?: string }): Promise<{ closed: true; closure: Closure }>;
-  /** Changes the range the review compares; refused while a batch is out or once the review is closed. */
-  setTarget(target: Query): Promise<{ target: Query }>;
-  /** What the agent changed in one answered round. */
-  round(batchId: string): Promise<AgentRoundChanges>;
-};
-/** The round shown instead of all changes, read-only: loading, its files, unavailable (no snapshots) or failed. */
-export type RoundView = {
-  batchId: string;
-  number: number;
-  status: 'loading' | 'ready' | 'unavailable' | 'error';
-  files: FileDiff[];
-  error: string | null;
-};
-export type SessionOptions = {
-  agent?: AgentPort; bindingMissing?: boolean; reviewId?: string; preferred?: string | null; query?: Query;
-  /** The invitation of an agent review this tab started, while it waits for an agent to claim it. */
-  invitation?: string | null;
-  /** Takes the tab to the agent review the page just started, with its reviewer token and invitation. */
-  enterAgentReview?: (invited: AgentInvitation) => void;
-  /** Takes the tab back to the classic review of a repository, or to the start page without one. */
-  leaveAgentReview?: (repoId: string | null) => void;
-};
+export type { AgentPort, AnswerNotice, DraftStore, RoundView, SessionOptions, SessionState } from './session-state';
+export { SINCE_VIEW } from './session-rounds';
 
 /** What a reviewer tab without a valid token for the review should do; the agent can mint a fresh link. */
 export function missingReviewerToken(reviewId: string): string {
@@ -53,38 +27,9 @@ export function invitationMessage(invitation: string): string {
 
 /** The note an invitation is cancelled with: the review closes as dismissed before any agent saw it. */
 export const CANCELLED_INVITATION_NOTE = 'Cancelled before an agent joined.';
-type TextDraft = { text: string };
-type Drafts = { line: Draft | null; lines: Record<string, Draft>; text: Record<string, TextDraft> };
-export type SessionState = {
-  repos: RepoInfo[];
-  repoId: string | null;
-  query: Query;
-  branches: Branches | null;
-  data: DiffResponse | null;
-  error: string | null;
-  loading: boolean;
-  draft: Draft | null;
-  textDrafts: Record<string, TextDraft>;
-  copyPending: string[] | null;
-  agentMode: boolean;
-  bindingMissing: boolean;
-  /** The agent review this tab belongs to, when it is one. */
-  reviewId: string | null;
-  agent: AgentReview | null;
-  agentError: string | null;
-  agentBusy: boolean;
-  /** The round whose changes are shown instead of all changes, or null. */
-  round: RoundView | null;
-  /** The round the agent answered since this page last looked, until the reviewer acknowledges it. */
-  answer: AnswerNotice | null;
-  /** The invitation to give an agent, in the tab that started the review; null elsewhere. */
-  invitation: string | null;
-};
-/** An answer from the agent that arrived while the page was open. */
-export type AnswerNotice = { batchId: string; number: number; replies: number };
-const keyFor = (id: string, q: Query, branch = '') =>
-  JSON.stringify([id, q.mode, q.base ?? '', q.head ?? '', q.mode === 'branch' ? branch : '']);
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Names a review's range; an agent review has drafts of its own beside the classic one of the same range. */
+const rangeKey = (review: string, id: string, q: Query, branch = '') =>
+  JSON.stringify([review, id, q.mode, q.base ?? '', q.head ?? '', q.mode === 'branch' ? branch : '']);
 
 export function createSession(client: SessionClient, options: SessionOptions = {}) {
   let state: SessionState = {
@@ -109,7 +54,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     invitation: options.invitation ?? null,
   };
   const listeners = new Set<() => void>();
-  const drafts = new Map<string, Drafts>();
+  const keyFor = (id: string, q: Query, branch?: string) => rangeKey(options.reviewId ?? '', id, q, branch);
+  const drafts = options.drafts ?? new Map();
   let currentKey = '';
   let activeContext = '';
   let generation = 0;
@@ -124,23 +70,6 @@ export function createSession(client: SessionClient, options: SessionOptions = {
   let agentTimer: ReturnType<typeof setInterval> | undefined;
   let inspectSequence = 0;
   let agentErrorKind: 'inspect' | 'action' | null = null;
-  // A round never changes once answered, so what the server said about it is kept for the session.
-  const rounds = new Map<string, AgentRoundChanges>();
-  let roundSequence = 0;
-  // Rounds already answered: seeded by the first successful look, so a page load announces nothing old.
-  let answered: Set<string> | null = null;
-  /** Publishes the newest round answered since the last look; closing a review never answers one. */
-  const noticeAnswers = (agent: AgentReview) => {
-    const done = agent.rounds.filter((round) => round.answeredAt !== null);
-    if (!answered) {
-      answered = new Set(done.map((round) => round.batchId));
-      return;
-    }
-    const fresh = done.filter((round) => !answered!.has(round.batchId));
-    for (const round of fresh) answered.add(round.batchId);
-    const newest = fresh.at(-1);
-    if (newest) publish({ answer: { batchId: newest.batchId, number: newest.number, replies: newest.replies } });
-  };
   /** The repository of the agent review, once the repositories are known; the review's target decides its range. */
   let agentRepo: string | undefined;
   const publish = (patch: Partial<SessionState>) => {
@@ -148,22 +77,9 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     state = { ...state, ...patch };
     listeners.forEach((fn) => fn());
   };
-  const saveDrafts = (line = state.draft, text = state.textDrafts) => {
-    const previous = drafts.get(currentKey);
-    const lines = { ...previous?.lines };
-    if (line) lines[line.path] = line;
-    else if (state.draft) delete lines[state.draft.path];
-    if (currentKey) drafts.set(currentKey, { line, lines, text });
-    publish({ draft: line, textDrafts: text });
-  };
-  const clearSavedText = (context: string, key: string, expected: TextDraft | undefined) => {
-    const saved = drafts.get(context);
-    if (!saved || saved.text[key] !== expected) return;
-    const text = { ...saved.text };
-    delete text[key];
-    drafts.set(context, { ...saved, text });
-    if (context === currentKey) publish({ textDrafts: text });
-  };
+  const store = { get: () => state, publish };
+  const writing = createDraftActions({ store, drafts, currentKey: () => currentKey, addComment: (comment) => addComment(comment) });
+  const rounds = createRoundActions({ store, agent: options.agent, client, disposed: () => disposed });
   const scheduleEventRefresh = () => {
     if (!eventPending || eventScheduled || inFlight || disposed) return;
     eventScheduled = true;
@@ -190,7 +106,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       if (key !== currentKey) {
         currentKey = key;
         revision++;
-        const saved = drafts.get(key) ?? { line: null, lines: {}, text: {} };
+        const saved = writing.of(key);
         publish({ draft: saved.line, textDrafts: saved.text, copyPending: null });
       }
       publish({ data, error: null, loading: false });
@@ -219,7 +135,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     eventScheduled = false;
     revision++;
     request++;
-    const saved = drafts.get(key) ?? { line: null, lines: {}, text: {} };
+    const saved = writing.of(key);
+    rounds.leave();
     publish({
       repoId: id,
       query,
@@ -282,7 +199,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       const clearError = agentErrorKind === 'inspect';
       if (clearError) agentErrorKind = null;
       publish({ agent, ...(clearError ? { agentError: null } : {}) });
-      noticeAnswers(agent);
+      rounds.noticeAnswers(agent);
       // The review decides the range: follow a target set in another tab or by this one.
       const id = state.repoId ?? agentRepo;
       if (id && keyFor(id, agent.target) !== activeContext) activate(id, agent.target);
@@ -322,30 +239,17 @@ export function createSession(client: SessionClient, options: SessionOptions = {
     }
     return true;
   };
-  const roundView = (changes: AgentRoundChanges): RoundView => ({
-    batchId: changes.batchId, number: changes.number, status: changes.kind === 'changes' ? 'ready' : 'unavailable',
-    files: changes.kind === 'changes' ? changes.files : [], error: null,
-  });
-  /** Shows one round's changes, or all changes again with null. A failure is shown in place and not kept. */
-  const showRound = async (batchId: string | null): Promise<void> => {
-    if (!options.agent || disposed) return;
-    const seq = ++roundSequence;
-    // Opening a round is how the reviewer looks at an answer, so its notice has done its job.
-    if (batchId !== null) publish({ answer: null });
-    const kept = batchId === null ? undefined : rounds.get(batchId);
-    if (batchId === null || kept) {
-      publish({ round: kept ? roundView(kept) : null });
-      return;
-    }
-    const number = state.agent?.rounds.find((round) => round.batchId === batchId)?.number ?? 0;
-    publish({ round: { batchId, number, status: 'loading', files: [], error: null } });
+  const markLookedAt = async (): Promise<boolean> => {
+    const { repoId, query } = state;
+    const gen = generation;
+    if (!client.markLookedAt || !repoId || disposed) return false;
     try {
-      const changes = await options.agent.round(batchId);
-      if (disposed || seq !== roundSequence) return;
-      rounds.set(batchId, changes);
-      publish({ round: roundView(changes) });
+      const { at } = await client.markLookedAt(repoId, query);
+      if (gen === generation && state.data) publish({ data: { ...state.data, lookedAt: at } });
+      return true;
     } catch (error) {
-      if (!disposed && seq === roundSequence) publish({ round: { batchId, number, status: 'error', files: [], error: message(error) } });
+      if (gen === generation) publish({ error: message(error) });
+      return false;
     }
   };
   const promptNow = (options?: PromptOptions): { ids: string[]; text: string } | null => {
@@ -388,7 +292,7 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       };
     },
     dispose: () => {
-      rounds.clear();
+      rounds.forget();
       stop();
       if (agentTimer) clearInterval(agentTimer);
       disposed = true;
@@ -421,15 +325,37 @@ export function createSession(client: SessionClient, options: SessionOptions = {
       if (id !== state.repoId) activate(id, { mode: state.query.mode });
     },
     refresh: load,
-    showRound,
-    /** The reviewer has seen the answer notice. */
-    acknowledgeAnswer: () => publish({ answer: null }),
-    /** Shows the latest answered round, or goes back to all changes when a round is shown. */
-    showLatestRound: async (): Promise<void> => {
-      if (state.round) return showRound(null);
-      const latest = state.agent?.rounds.filter((round) => round.answeredAt !== null).at(-1);
-      if (latest?.comparable) await showRound(latest.batchId);
-    },
+    /** Hides a note of the agent for good. */
+    dismissNote: options.agent
+      ? async (id: string): Promise<void> => {
+          try {
+            await options.agent!.dismissNotes([id]);
+            await load();
+          } catch (error) {
+            publish({ error: message(error) });
+          }
+        }
+      : undefined,
+    /** Remembers what the review shows now, to show later what changed since. Absent where it cannot. */
+    markLookedAt: client.markLookedAt ? markLookedAt : undefined,
+    /** The commits the review shown can be narrowed to; an error is shown and gives none. */
+    listCommits: client.commits
+      ? async () => {
+          const { repoId, query } = state;
+          if (!repoId || disposed) return [];
+          try {
+            return await client.commits!(repoId, query);
+          } catch (error) {
+            publish({ error: message(error) });
+            return [];
+          }
+        }
+      : undefined,
+    /** One side of an image, or null when that side has none; rejects when it cannot be read. */
+    loadImage: client.image
+      ? async (path: string, side: 'old' | 'new'): Promise<FileImage | null> =>
+          state.repoId ? client.image!(state.repoId, state.query, path, side) : null
+      : undefined,
     sendToAgent: (ids?: string[]) =>
       agentAction(() => options.agent!.send(ids ?? commentsForPrompt(state.data?.comments ?? []).map((comment) => comment.id))),
     closeAgentReview: (verdict: Verdict, note?: string) =>
@@ -487,75 +413,18 @@ export function createSession(client: SessionClient, options: SessionOptions = {
         return false;
       }
     },
-    beginDraft: (file: FileDiff, side: Side, line: number, extend: boolean) => {
-      const existing =
-        state.draft?.path === file.path ? state.draft : (drafts.get(currentKey)?.lines[file.path] ?? null);
-      if (extend && state.draft && state.draft.path !== file.path) {
-        const next = startDraft(state.draft, file, side, line, true);
-        next.text = existing?.text ?? '';
-        saveDrafts(next);
-      } else {
-        saveDrafts(startDraft(existing, file, side, line, extend));
-      }
-    },
-    setDraftText: (text: string) => {
-      if (state.draft) saveDrafts({ ...state.draft, text });
-    },
-    cancelDraft: () => saveDrafts(null),
-    submitDraft: async (text: string) => {
-      const draft = state.draft;
-      const key = currentKey;
-      if (!draft) return false;
-      const ok = await addComment({
-        scope: 'line',
-        text,
-        anchor: { path: draft.path, side: draft.side, startLine: draft.start, endLine: draft.end, code: draft.code },
-      });
-      if (ok) {
-        const saved = drafts.get(key);
-        if (saved?.lines[draft.path] === draft) {
-          const lines = { ...saved.lines };
-          delete lines[draft.path];
-          const line = saved.line === draft ? null : saved.line;
-          drafts.set(key, { ...saved, line, lines });
-          if (key === currentKey) publish({ draft: line });
-        }
-      }
-      return ok;
-    },
-    openTextDraft: (key: string) =>
-      saveDrafts(state.draft, { ...state.textDrafts, [key]: state.textDrafts[key] ?? { text: '' } }),
-    setTextDraft: (key: string, text: string) => saveDrafts(state.draft, { ...state.textDrafts, [key]: { text } }),
-    cancelTextDraft: (key: string) => {
-      const next = { ...state.textDrafts };
-      delete next[key];
-      saveDrafts(state.draft, next);
-    },
-    submitTextDraft: async (key: string, comment: NewComment) => {
-      const textDraft = state.textDrafts[key];
-      const context = currentKey;
-      const ok = await addComment(comment);
-      if (ok) clearSavedText(context, key, textDraft);
-      return ok;
-    },
+    ...writing.actions,
+    ...rounds.actions,
+    submitTextDraft: (key: string, comment: NewComment) => writing.consumeText(key, () => addComment(comment)),
     addComment,
     /** A reply continues a thread: same location as its parent, sent in the next batch. */
-    replyTo: async (parent: Comment, text: string) => {
-      const key = `reply:${parent.id}`;
-      const replying = state.textDrafts[key];
-      const context = currentKey;
-      const ok = await addComment({ scope: parent.scope, text, anchor: parent.anchor, path: parent.path, parentId: parent.id });
-      if (ok) clearSavedText(context, key, replying);
-      return ok;
-    },
-    editComment: async (id: string, text: string) => {
-      const key = `edit:${id}`;
-      const editing = state.textDrafts[key];
-      const context = currentKey;
-      const ok = await mutate((repo, q) => client.editComment(repo, q, id, text));
-      if (ok) clearSavedText(context, key, editing);
-      return ok;
-    },
+    replyTo: (parent: Comment, text: string) =>
+      writing.consumeText(`reply:${parent.id}`, () =>
+        addComment({ scope: parent.scope, text, anchor: parent.anchor, path: parent.path, parentId: parent.id })),
+    /** Without a label the comment keeps its own; null takes it off. */
+    editComment: (id: string, text: string, label?: CommentLabel | null) =>
+      writing.consumeText(`edit:${id}`, () =>
+        mutate((repo, q) => (label === undefined ? client.editComment(repo, q, id, text) : client.editComment(repo, q, id, text, label)))),
     deleteComment: (id: string) => mutate((repo, q) => client.deleteComment(repo, q, id)),
     changeStatus: (ids: string[], action: CommentStatusAction) =>
       mutate((repo, q) => client.changeCommentStatus(repo, q, ids, action)),
@@ -575,6 +444,8 @@ export function createSession(client: SessionClient, options: SessionOptions = {
         return false;
       }
       if (gen !== generation || rev !== revision) return true;
+      // What the agent changes from here on is what the reviewer will want to see on its own.
+      if (client.markLookedAt) await markLookedAt();
       const ok = await mutate((id, q) => client.changeCommentStatus(id, q, ids, 'confirmCopy'));
       if (gen === generation && rev === revision)
         publish(

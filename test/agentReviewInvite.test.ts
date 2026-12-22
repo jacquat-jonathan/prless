@@ -21,7 +21,8 @@ function harness() {
   const list = vi.fn(async () => [...data.values()].map(review => structuredClone(review)));
   const create = () => createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: { load, save, list },
+    storage: { load, save, list, summaries: async () => [] },
+    notesEnabled: () => false,
     snapshotTree: async () => null,
     compareTrees: async () => [],
     capture,

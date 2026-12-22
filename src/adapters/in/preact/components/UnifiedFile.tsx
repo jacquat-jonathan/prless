@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import type { FileDiff, Line } from '../../../../domain/types';
-import { highlightLine } from '../highlight';
+import { highlightHunk, highlightLine } from '../highlight';
+import { AgentNotes } from './AgentNotes';
 import { inlineHunkRows } from '../wordDiff';
 import { describeDraft, inDraftRange } from '../../../../application/draft';
 import { lineKey, placeComments, type Placement } from '../../../../application/placement';
@@ -36,6 +37,7 @@ function DiffTable({ file, placement }: { file: FileDiff; placement: Placement }
     <div class="diff">
       {file.hunks.map((h, i) => {
         const items = inlineHunkRows(h);
+        const code = highlightHunk(file.path, h);
         return (
         <div key={i}>
           {hidden(i, rows)}
@@ -71,13 +73,14 @@ function DiffTable({ file, placement }: { file: FileDiff; placement: Placement }
                       )}
                     </code>
                   ) : (
-                    <code class="code" dangerouslySetInnerHTML={{ __html: highlightLine(file.path, item.line.text.replace(/\r$/, '')) || ' ' }} />
+                    <code class="code" dangerouslySetInnerHTML={{ __html: code.get(item.line) || ' ' }} />
                   )}
                 </div>
+                <AgentNotes file={file} oldNo={oldNo} newNo={newNo} />
                 {threads.length > 0 && <div class="row-extra"><CommentThread comments={threads} /></div>}
                 {draftHere && (
                   <div class="row-extra">
-                    <CommentBox heading={describeDraft(d!)} hint={RANGE_HINT} notice={d?.notice} initial={d?.text} onTextChange={ctx.setDraftText} onCancel={ctx.cancelDraft} onSubmit={(t) => ctx.submitDraft(t)} />
+                    <CommentBox heading={describeDraft(d!)} hint={RANGE_HINT} notice={d?.notice} initial={d?.text} onTextChange={ctx.setDraftText} onCancel={ctx.cancelDraft} code={d!.side === 'new' ? d!.code : undefined} onSubmit={(t, label) => (label ? ctx.submitDraft(t, label) : ctx.submitDraft(t))} />
                   </div>
                 )}
               </Fragment>
@@ -95,7 +98,7 @@ export function UnifiedFile({ file, index, viewedState }: { file: FileDiff; inde
   const ctx = useReview();
   const placement = placeComments(file, ctx.comments);
   return (
-    <FileFrame file={file} index={index} placement={placement} viewedState={viewedState}>
+    <FileFrame file={file} index={index} placement={placement} viewedState={viewedState} whitespaceOnly={file.hunks.length === 0 && file.status === 'modified'}>
       <DiffTable file={file} placement={placement} />
     </FileFrame>
   );

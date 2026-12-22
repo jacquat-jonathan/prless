@@ -36,8 +36,13 @@ export type CommandDeps = {
   toggleLayout: () => void;
   toggleSidebar?: () => void;
   pickBase?: (() => void) | null;
-  /** Undefined outside agent reviews; null when there is no round to show and none is shown. */
+  /** Undefined where the review can never show one; null when there is no round to show and none is shown. In a
+   *  classic review it is what changed since the last look instead. */
   toggleRound?: (() => void) | null;
+  roundTitle?: string;
+  openHistory?: () => void;
+  pickCommits?: (() => void) | null;
+  toggleWhitespace?: () => void;
   refresh: () => void;
 };
 
@@ -93,13 +98,16 @@ export function buildCommands(d: CommandDeps): Command[] {
       enabled: !!d.openPrompt && d.openCount > 0, run: () => d.openPrompt?.(),
     },
     ...(d.toggleRound !== undefined ? [{
-      id: 'round-changes', title: 'Show the latest round\'s changes / back to all changes', group: 'Review' as const, key: 'd',
+      id: 'round-changes', title: d.roundTitle ?? 'Show the latest round\'s changes / back to all changes', group: 'Review' as const, key: 'd',
       enabled: !!d.toggleRound, run: () => d.toggleRound?.(),
     }] : []),
     { id: 'refresh', title: 'Refresh the diff', group: 'Review', key: 'r', enabled: true, run: d.refresh },
     { id: 'toggle-layout', title: 'Switch between unified and split', group: 'View', key: 'l', enabled: true, run: d.toggleLayout },
     ...(d.toggleSidebar ? [{ id: 'toggle-sidebar', title: 'Show / hide the file sidebar', group: 'View' as const, key: '[', enabled: true, run: d.toggleSidebar }] : []),
     ...(d.pickBase !== undefined ? [{ id: 'pick-base', title: 'Pick base branch', group: 'Navigate' as const, key: 'b', enabled: !!d.pickBase, run: () => d.pickBase?.() }] : []),
+    ...(d.pickCommits !== undefined ? [{ id: 'commits', title: 'Review by commit', group: 'Navigate' as const, key: 'm', enabled: !!d.pickCommits, run: () => d.pickCommits?.() }] : []),
+    ...(d.openHistory ? [{ id: 'history', title: 'Open the review history', group: 'Navigate' as const, key: 'h', enabled: true, run: d.openHistory }] : []),
+    ...(d.toggleWhitespace ? [{ id: 'toggle-whitespace', title: 'Ignore / show whitespace changes', group: 'View' as const, key: 'w', enabled: true, run: d.toggleWhitespace }] : []),
     { id: 'settings', title: 'Open settings', group: 'View', key: ',', enabled: true, run: d.openSettings },
     { id: 'shortcuts', title: 'Show keyboard shortcuts', group: 'View', key: '?', enabled: true, run: d.openShortcuts },
     { id: 'palette', title: 'Open the command palette', group: 'View', key: 'k', mod: true, enabled: true, run: d.openPalette },
@@ -116,11 +124,12 @@ export function keyLabel(command: Command): string {
 }
 
 /** Everything the command palette can find: the commands that can run now, each file, and the other repositories. */
-export function paletteItems(commands: Command[], files: FileDiff[], repos: { list: RepoInfo[]; current: string | null; switchTo: (id: string) => void } | null): PaletteItem[] {
+export function paletteItems(commands: Command[], files: FileDiff[], repos: { list: RepoInfo[]; current: string | null; switchTo: (id: string) => void } | null, reviews: PaletteItem[] = []): PaletteItem[] {
   return [
     ...commands
       .filter((c) => c.enabled && c.id !== 'palette')
       .map((c) => ({ id: `command:${c.id}`, label: c.title, hint: keyLabel(c), run: c.run })),
+    ...reviews,
     ...files.map((f, i) => ({ id: `file:${f.path}`, label: f.path, hint: 'File', run: () => jumpToFileIndex(i) })),
     ...(repos?.list ?? [])
       .filter((r) => r.id !== repos!.current)

@@ -1,3 +1,4 @@
+import { PROTOCOL } from '../src/adapters/out/local/server-info';
 import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,7 +53,7 @@ it('restores the previous origin when available and falls back when another loca
     try {
       expect(b.port).not.toBe(a.port);
       expect(await (await fetch(`http://127.0.0.1:${b.port}/api/agent/health`)).json())
-        .toEqual({ protocol: 3, pid: process.pid });
+        .toEqual({ protocol: PROTOCOL, pid: process.pid });
     } finally {
       await b.close();
     }

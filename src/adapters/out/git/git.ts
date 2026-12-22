@@ -1,16 +1,25 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ReviewerError } from '../../../application/review-errors';
-import type { ReviewGit } from '../../../application/review';
 import type { Branches, StackLayer } from '../../../application/review-model';
 import type { Commits } from '../../../domain/agent-review';
 import type { CompareTarget, Mode } from '../../../domain/types';
-import { parseDiff } from './parse';
+import { newFilePatch } from './untracked';
 
 export { ReviewerError } from '../../../application/review-errors';
 
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+/** The empty tree in each object format; Git knows both without storing them. */
+const EMPTY_TREES = {
+  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
+};
+/** The patch format the parser reads, whatever the user's Git configuration says about diffs. */
+const PATCH_FORMAT = [
+  '-M', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/',
+];
+const PARALLEL_READS = 32;
 
 type RunResult = { code: number; stdout: string; stderr: string };
 
@@ -56,6 +65,13 @@ export async function assertGitRepo(repo: string): Promise<void> {
   throw new ReviewerError(`${repo} is not a git repository`);
 }
 
+/** The path to register for a repository: the path itself when it is a checkout's top level, as given, or else the
+ *  top level that holds it, since a review always covers a whole checkout. */
+export async function locateRepo(path: string): Promise<string> {
+  await assertGitRepo(path);
+  return existsSync(join(path, '.git')) ? path : checkoutRoot(path);
+}
+
 async function hasHead(repo: string): Promise<boolean> {
   try {
     await run(repo, ['rev-parse', '--verify', '-q', 'HEAD']);
@@ -68,16 +84,20 @@ async function hasHead(repo: string): Promise<boolean> {
 async function untrackedDiff(repo: string): Promise<string> {
   const list = await run(repo, ['ls-files', '--others', '--exclude-standard', '-z']);
   const files = list.stdout.split('\0').filter(Boolean);
-  let out = '';
-  for (const f of files) {
-    const r = await run(repo, ['diff', '--no-index', '--no-color', '--', '/dev/null', f], [0, 1]);
-    out += r.stdout;
+  if (!files.length) return '';
+  // `-diff` in .gitattributes marks a file as binary, `diff` as text: records of path, attribute name and value.
+  const attributes = new Map<string, string>();
+  const records = (await run(repo, ['check-attr', '-z', '--stdin', 'diff'], [0], { input: files.join('\0') + '\0' })).stdout.split('\0');
+  for (let i = 0; i + 2 < records.length; i += 3) attributes.set(records[i], records[i + 2]);
+  const patches: string[] = [];
+  for (let i = 0; i < files.length; i += PARALLEL_READS) {
+    patches.push(...await Promise.all(files.slice(i, i + PARALLEL_READS).map(file => newFilePatch(repo, file, attributes.get(file)))));
   }
-  return out;
+  return patches.join('');
 }
 
 /** Where a diff starts and, for a commit range, where it ends; without `to` it ends at the working tree. */
-type Range = { from: string; to?: string };
+type Range = { from: string; to?: string; unborn?: true };
 
 /** A ref given by a page or an agent; one that starts with "-" could be read by Git as an option. */
 function checkRef(field: string, ref: string) {
@@ -115,12 +135,23 @@ async function diffRange(repo: string, mode: Mode, base?: string, head?: string)
     if (!(await resolveCommit(repo, head))) throw new ReviewerError(`Head ref "${head}" does not exist in ${repo}`);
     return { from: head };
   }
-  return { from: (await hasHead(repo)) ? 'HEAD' : EMPTY_TREE };
+  if (await hasHead(repo)) return { from: 'HEAD' };
+  const format = (await run(repo, ['rev-parse', '--show-object-format'])).stdout.trim();
+  return { from: format === 'sha256' ? EMPTY_TREES.sha256 : EMPTY_TREES.sha1, unborn: true };
+}
+
+/** The commits a target compares: null where a side is not a commit (an unborn repository, or the working tree). */
+export async function commitsOf(repo: string, target: CompareTarget): Promise<{ base: string | null; head: string | null }> {
+  const { from, to, unborn } = await diffRange(repo, target.mode, target.base, target.head);
+  return {
+    base: unborn ? null : await resolveCommit(repo, from) ?? null,
+    head: to === undefined ? null : await resolveCommit(repo, to) ?? null,
+  };
 }
 
 async function rangePatch(repo: string, { from, to }: Range): Promise<string> {
-  if (to) return (await run(repo, ['diff', '-M', '--no-color', '--no-ext-diff', from, to])).stdout;
-  const tracked = await run(repo, ['diff', '-M', '--no-color', '--no-ext-diff', from]);
+  if (to) return (await run(repo, ['diff', ...PATCH_FORMAT, from, to])).stdout;
+  const tracked = await run(repo, ['diff', ...PATCH_FORMAT, from]);
   return tracked.stdout + (await untrackedDiff(repo));
 }
 
@@ -134,7 +165,7 @@ export async function captureDiff(repo: string, target: CompareTarget): Promise<
   const range = await diffRange(repo, target.mode, target.base, target.head);
   const [patch, base, tip] = await Promise.all([
     rangePatch(repo, range),
-    range.from === EMPTY_TREE ? undefined : resolveCommit(repo, range.from),
+    range.unborn ? undefined : resolveCommit(repo, range.from),
     resolveCommit(repo, range.to ?? 'HEAD'),
   ]);
   return { patch, commits: { base: base ?? null, tip: tip ?? null } };
@@ -246,9 +277,9 @@ export async function listBranches(repo: string): Promise<Branches> {
 /** Files larger than this are not sent to the page to expand their hidden lines. */
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
-/** The lines of a file in the working tree (the new side of every review), by its path from the repository's
- *  top folder as the diff names it. Refuses anything that resolves outside the working tree or inside .git. */
-export async function readWorkingFile(repo: string, path: string): Promise<string[]> {
+/** Where a file of the working tree is on disk, by its path from the repository's top folder as the diff names it.
+ *  Refuses anything that resolves outside the working tree or inside .git, and anything but a file. */
+export async function workingFile(repo: string, path: string): Promise<string> {
   await assertGitRepo(repo);
   const top = await realpath((await run(repo, ['rev-parse', '--show-toplevel'])).stdout.trim());
   let file: string;
@@ -260,15 +291,21 @@ export async function readWorkingFile(repo: string, path: string): Promise<strin
   const inside = relative(top, file);
   if (!inside || inside.startsWith('..') || isAbsolute(inside) || inside.split(sep)[0] === '.git')
     throw new ReviewerError(`${path} is not in the working tree`);
-  const info = await stat(file);
-  if (!info.isFile()) throw new ReviewerError(`${path} is not a file`);
-  if (info.size > MAX_FILE_BYTES) throw new ReviewerError(`${path} is too large to show`);
+  if (!(await stat(file)).isFile()) throw new ReviewerError(`${path} is not a file`);
+  return file;
+}
+
+/** The lines of a file in the working tree, the new side of every review. */
+export async function readWorkingFile(repo: string, path: string): Promise<string[]> {
+  const file = await workingFile(repo, path);
+  if ((await stat(file)).size > MAX_FILE_BYTES) throw new ReviewerError(`${path} is too large to show`);
   const lines = (await readFile(file, 'utf8')).split('\n');
   if (lines.at(-1) === '') lines.pop();
   return lines;
 }
 
 export async function readFileAtRef(repo: string, path: string, ref: string): Promise<string[]> {
+  checkRef('ref', ref);
   await assertGitRepo(repo);
   if (path.startsWith('/') || path.split('/').includes('..')) {
     throw new ReviewerError(`${path} is not in the repository`);
@@ -285,10 +322,3 @@ export async function readFileAtRef(repo: string, path: string, ref: string): Pr
   if (lines.at(-1) === '') lines.pop();
   return lines;
 }
-
-export const reviewGit: ReviewGit = {
-  readDiff: async (repo, query) => parseDiff(await getRawDiff(repo, query.mode, query.base, query.head)),
-  readFile: (repo, path, ref) => (ref ? readFileAtRef(repo, path, ref) : readWorkingFile(repo, path)),
-  currentBranch,
-  listBranches,
-};

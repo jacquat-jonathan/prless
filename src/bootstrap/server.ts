@@ -7,7 +7,11 @@ import { createRegistry } from '../adapters/out/filesystem/registry';
 import { createStore } from '../adapters/out/filesystem/store';
 import { watchRepo } from '../adapters/out/filesystem/watch';
 import { appendLog } from '../adapters/out/filesystem/logger';
-import { assertGitRepo, captureDiff, checkoutRoot, currentBranch, reviewGit } from '../adapters/out/git/git';
+import { captureDiff, checkoutRoot, currentBranch, locateRepo } from '../adapters/out/git/git';
+import { createCheckpoints } from '../adapters/out/git/checkpoints';
+import { reviewGit } from '../adapters/out/git/review-git';
+import { createPreferences } from '../adapters/out/filesystem/preferences';
+import { createHistory } from '../application/history';
 import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
 import { createAgentReviewStorage } from '../adapters/out/filesystem/agent-store';
@@ -17,6 +21,8 @@ import { folderPicker, type PickFolder } from '../adapters/out/os/folder-picker'
 
 export function createApp(opts: {
   dataDir: string;
+  /** The server's key (`serverKey(dataDir)`); null, for tests, answers any local request. */
+  key: string | null;
   webDir?: string;
   storage?: ReviewStorage;
   startWatch?: StartWatch;
@@ -24,10 +30,15 @@ export function createApp(opts: {
   pickFolder?: PickFolder | null;
 }) {
   const webDir = opts.webDir ?? resolve(import.meta.dirname, '../../dist/web');
-  const reviews = createReviewUseCases(reviewGit, opts.storage ?? createStore(opts.dataDir), () => ({
+  const store = createStore(opts.dataDir);
+  const agentStorage = createAgentReviewStorage(opts.dataDir);
+  const preferences = createPreferences(opts.dataDir);
+  const reviews = createReviewUseCases(reviewGit, opts.storage ?? store, () => ({
     id: randomUUID(), createdAt: new Date().toISOString(),
-  }));
-  const registry = createRegistry(opts.dataDir, assertGitRepo);
+  }), createCheckpoints(opts.dataDir));
+  const registry = createRegistry(opts.dataDir, locateRepo, (kept) => {
+    appendLog(opts.dataDir, 'WARN', `the repository list could not be read; it was kept as ${kept} and a new one started`);
+  });
   const subscriptions = createSubscriptions(
     opts.startWatch ?? ((path, notify) => watchRepo(path, notify, 300, (error) => {
       appendLog(opts.dataDir, 'ERROR', `watcher: ${error instanceof Error ? error.message : String(error)}`);
@@ -42,7 +53,8 @@ export function createApp(opts: {
   const snapshotStore = (reviewId: string) => join(opts.dataDir, 'agent-snapshots', reviewId);
   const agentReviews = createAgentReviews({
     pendingTransactions: new Map<string, Promise<unknown>>(),
-    storage: createAgentReviewStorage(opts.dataDir),
+    storage: agentStorage,
+    notesEnabled: () => preferences.read().agentNotes,
     async capture(path, target) {
       const [{ patch, commits }, branch] = await Promise.all([captureDiff(path, target), currentBranch(path)]);
       return { patch, branch, commits, files: parseDiff(patch) };
@@ -61,7 +73,8 @@ export function createApp(opts: {
     waitMs: opts.agentWaitMs,
   });
   return createHttpServer({
-    webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot,
+    webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, key: opts.key, preferences,
+    history: createHistory({ classic: store.list, agent: agentStorage.list }),
     pickFolder: opts.pickFolder === undefined ? folderPicker() : opts.pickFolder,
   });
 }

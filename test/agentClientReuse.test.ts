@@ -1,3 +1,4 @@
+import { KEY_HEADER, serverKey } from '../src/adapters/out/filesystem/server-key';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -72,7 +73,7 @@ it('reuses the open review of a checkout, minting and opening a fresh link while
   await rememberDaemon();
   expect(first).toEqual({
     reviewId: expect.any(String), url: expect.any(String), reused: false, invited: false, activeBatchId: null, browser: { status: 'opened' },
-    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   expect(openBrowser).toHaveBeenCalledExactlyOnceWith(first.url);
   const binding = JSON.parse(await readFile(join(dataDir, 'agent-bindings', `${first.reviewId}.json`), 'utf8')) as Record<string, unknown>;
@@ -84,7 +85,7 @@ it('reuses the open review of a checkout, minting and opening a fresh link while
   const second = await agent.join(repo.dir);
   expect(second).toEqual({
     reviewId: first.reviewId, url: expect.any(String), reused: true, invited: false, activeBatchId: null, browser: { status: 'opened' },
-    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   expect(second.url).not.toBe(first.url);
   expect(openBrowser).toHaveBeenLastCalledWith(second.url);
@@ -106,7 +107,7 @@ it('does not mint a link or open the browser when a reviewer tab is connected', 
   expect(await agent.join(repo.dir)).toEqual({
     reviewId: first.reviewId, url: null, reused: true, invited: false, activeBatchId: null,
     browser: { status: 'skipped', reason: 'reviewer-connected' },
-    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   expect(openBrowser).not.toHaveBeenCalled();
   expect(await storedDigests(first.reviewId)).toBe(digests);
@@ -326,7 +327,7 @@ async function invite(repoDir: string, query = '') {
   const { port } = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { port: number };
   const origin = `http://127.0.0.1:${port}`;
   const post = async (path: string, body: unknown) => (await fetch(origin + path, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { [KEY_HEADER]: serverKey(dataDir), 'content-type': 'application/json' }, body: JSON.stringify(body),
   })).json() as Promise<Record<string, string>>;
   const { id } = await post('/api/repos', { path: repoDir });
   await post(`/api/repos/${id}/comments${query}`, { scope: 'overall', text: 'Carried over' });
@@ -347,7 +348,7 @@ it('joins a review the page started by its invitation, without a new link while 
   const joined = await agent.join(repo.dir, { invite: ` ${page.invitation}\n` });
   expect(joined).toEqual({
     reviewId: page.reviewId, url: null, reused: true, invited: true, activeBatchId: null,
-    browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main',
+    browser: { status: 'skipped', reason: 'reviewer-connected' }, target: { mode: 'uncommitted' }, targetMismatch: false, branch: 'main', notesWanted: false,
   });
   expect(openBrowser).not.toHaveBeenCalled();
   expect(await storedDigests(page.reviewId)).toBe(digests);

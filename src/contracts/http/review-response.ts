@@ -1,5 +1,6 @@
-import type { Branches, DiffResponse, RepoInfo } from './review-contract';
-import { isNonemptyString, isRecord, isSavedComment } from '../review-value';
+import type { Branches, ChangesSince, Commit, DiffResponse, FileImage, RepoInfo } from '../../application/review-model';
+import type { AgentNote } from '../../domain/notes';
+import { isAnchor, isNonemptyString, isRecord, isSavedComment } from '../review-value';
 import type { Comment, FileDiff, Hunk, Line } from '../../domain/types';
 
 function isCount(value: unknown): value is number {
@@ -31,7 +32,34 @@ export function isDiff(value: unknown, checkComment = isSavedComment): value is 
   return isRecord(value) && isNonemptyString(value.branch)
     && Array.isArray(value.files) && value.files.every(isFileDiff)
     && Array.isArray(value.comments) && value.comments.every(checkComment)
-    && isRecord(value.viewed) && Object.values(value.viewed).every(isNonemptyString);
+    && isRecord(value.viewed) && Object.values(value.viewed).every(isNonemptyString)
+    && (value.notes === undefined || (Array.isArray(value.notes) && value.notes.every(isNote)))
+    && (value.lookedAt === undefined || value.lookedAt === null || isNonemptyString(value.lookedAt));
+}
+
+function isNote(value: unknown): value is AgentNote {
+  return isRecord(value) && isNonemptyString(value.id) && isNonemptyString(value.text) && isAnchor(value.anchor);
+}
+
+export function isLookedAt(value: unknown): value is { at: string } {
+  return isRecord(value) && isNonemptyString(value.at);
+}
+
+export function isChangesSince(value: unknown): value is ChangesSince | null {
+  return value === null || (isRecord(value) && isNonemptyString(value.at) && Array.isArray(value.files) && value.files.every(isFileDiff));
+}
+
+function isCommit(value: unknown): value is Commit {
+  return isRecord(value) && isNonemptyString(value.sha) && (value.parent === null || isNonemptyString(value.parent))
+    && [value.at, value.author, value.subject].every((text) => typeof text === 'string');
+}
+
+export function isCommits(value: unknown): value is Commit[] {
+  return Array.isArray(value) && value.every(isCommit);
+}
+
+export function isImage(value: unknown): value is FileImage | null {
+  return value === null || (isRecord(value) && typeof value.type === 'string' && /^image\/[\w.+-]+$/.test(value.type) && typeof value.data === 'string');
 }
 
 function isRepo(value: unknown): value is RepoInfo {

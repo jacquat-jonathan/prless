@@ -9,7 +9,8 @@
     "src/adapters/in/preact/components/CommentBox.tsx",
     "src/adapters/in/preact/components/CommentThread.tsx",
     "src/adapters/in/preact/components/LineAction.tsx",
-    "src/adapters/in/preact/components/Markdown.tsx"
+    "src/adapters/in/preact/components/Markdown.tsx",
+    "src/domain/suggestion.ts"
   ],
   "diff": [
     "src/adapters/out/git/git.ts",
@@ -26,14 +27,29 @@
     "src/adapters/in/preact/components/UnifiedFile.tsx",
     "src/adapters/in/preact/wordDiff.ts",
     "src/adapters/in/preact/hiddenLines.ts",
-    "src/adapters/in/preact/components/HiddenLines.tsx"
+    "src/adapters/in/preact/components/HiddenLines.tsx",
+    "src/adapters/out/git/quote.ts",
+    "src/adapters/out/git/untracked.ts",
+    "src/adapters/out/git/commits.ts",
+    "src/adapters/out/git/image.ts",
+    "src/adapters/out/git/checkpoints.ts",
+    "src/adapters/out/git/review-git.ts",
+    "src/adapters/in/preact/whitespace.ts",
+    "src/adapters/in/preact/editor.ts",
+    "src/adapters/in/preact/components/ImageDiff.tsx",
+    "src/adapters/in/preact/components/AgentNotes.tsx"
   ],
-  "application": ["src/application/review.ts", "src/application/review-errors.ts"],
+  "application": [
+    "src/application/review.ts",
+    "src/application/review-errors.ts",
+    "src/application/history.ts"
+  ],
   "persistence": [
     "src/domain/viewed.ts",
     "src/adapters/out/filesystem/registry.ts",
     "src/adapters/out/filesystem/review-json.ts",
-    "src/adapters/out/filesystem/store.ts"
+    "src/adapters/out/filesystem/store.ts",
+    "src/adapters/out/filesystem/preferences.ts"
   ],
   "server": [
     "src/bootstrap/server.ts",
@@ -45,7 +61,13 @@
     "src/bootstrap/cli.ts",
     "src/adapters/in/http/subscriptions.ts",
     "src/adapters/out/filesystem/watch.ts",
-    "src/adapters/out/filesystem/logger.ts"
+    "src/adapters/out/filesystem/logger.ts",
+    "src/adapters/out/local/server-info.ts",
+    "src/adapters/out/local/start-lock.ts",
+    "src/adapters/out/filesystem/server-key.ts",
+    "src/adapters/out/filesystem/clean.ts",
+    "src/adapters/in/http/workspace-routes.ts",
+    "src/adapters/in/http/image-query.ts"
   ],
   "session": [
     "src/adapters/in/preact/App.tsx",
@@ -67,7 +89,21 @@
     "src/adapters/in/preact/components/AnswerBanner.tsx",
     "src/adapters/in/preact/notifier.ts",
     "src/adapters/in/preact/components/InvitationPanel.tsx",
-    "src/adapters/in/preact/components/AgentStatus.tsx"
+    "src/adapters/in/preact/components/AgentStatus.tsx",
+    "src/application/session-state.ts",
+    "src/application/session-drafts.ts",
+    "src/application/session-rounds.ts",
+    "src/application/workspace.ts",
+    "src/adapters/in/preact/ReviewBody.tsx",
+    "src/adapters/in/preact/Workspace.tsx",
+    "src/adapters/in/preact/hub.ts",
+    "src/adapters/in/preact/useAttention.ts",
+    "src/adapters/in/preact/components/TopBar.tsx",
+    "src/adapters/in/preact/components/Dialogs.tsx",
+    "src/adapters/in/preact/components/WorkspaceNotices.tsx",
+    "src/adapters/in/preact/components/HistoryDialog.tsx",
+    "src/adapters/in/preact/components/CommitBar.tsx",
+    "src/bootstrap/navigator.ts"
   ],
   "agentReview": [
     "src/application/agent-review.ts",
@@ -82,7 +118,9 @@
     "src/contracts/http/agent-contract.ts",
     "src/contracts/http/agent-value.ts",
     "src/adapters/out/http/agent-client.ts",
-    "src/adapters/out/os/browser-opener.ts"
+    "src/adapters/out/os/browser-opener.ts",
+    "src/domain/notes.ts",
+    "src/adapters/in/http/presence.ts"
   ],
   "settings": [
     "src/adapters/in/preact/settings.ts",
@@ -98,6 +136,16 @@
     "src/adapters/in/preact/components/ShortcutsDialog.tsx",
     "src/adapters/in/preact/components/CommandPalette.tsx"
   ],
-  "httpContract": ["src/contracts/review-value.ts", "src/contracts/http/review-response.ts"],
-  "sharedTypes": ["src/domain/types.ts", "src/contracts/http/review-contract.ts", "src/application/review-client.ts", "src/application/review-model.ts", "src/application/review-launch.ts"]
+  "httpContract": [
+    "src/contracts/review-value.ts",
+    "src/contracts/http/review-response.ts",
+    "src/contracts/http/workspace-value.ts"
+  ],
+  "sharedTypes": [
+    "src/domain/types.ts",
+    "src/contracts/http/review-contract.ts",
+    "src/application/review-client.ts",
+    "src/application/review-model.ts",
+    "src/application/review-launch.ts"
+  ]
 }

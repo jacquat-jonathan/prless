@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { AgentStatus, AgentSubmission } from '../../../application/agent-review';
-import { describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
-import type { CompareTarget, Verdict } from '../../../domain/types';
+import { areChecks, describeTarget, isReplyOutcome, type AgentReplyInput, type ClosedResult } from '../../../domain/agent-review';
+import type { AgentNoteInput } from '../../../domain/notes';
+import type { Check, CompareTarget, Verdict } from '../../../domain/types';
+import { decodeNotes } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
 export type McpAgentWaitResult =
@@ -17,12 +19,13 @@ export type McpBrowser = { status: 'opened' } | { status: 'skipped' | 'failed'; 
 export type McpAgentClient = {
   join(path: string, options: { forceNew: boolean; open: boolean; target?: CompareTarget; invite?: string }): Promise<{
     reviewId: string; url: string | null; reused: boolean; invited: boolean; activeBatchId: string | null; browser: McpBrowser;
-    target: CompareTarget; targetMismatch: boolean; branch: string;
+    target: CompareTarget; targetMismatch: boolean; branch: string; notesWanted: boolean;
   }>;
   list(options: { path: string; all: boolean }): Promise<AgentStatus[]>;
   reopen(reviewId: string, options: { open: boolean }): Promise<{ reviewId: string; url: string; browser: McpBrowser }>;
   wait(reviewId: string, signal: AbortSignal): Promise<McpAgentWaitResult>;
-  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string): Promise<AgentSubmission>;
+  submit(reviewId: string, batchId: string, replies: AgentReplyInput[], summary?: string, checks?: Check[]): Promise<AgentSubmission>;
+  note(reviewId: string, notes: AgentNoteInput[]): Promise<{ added: number }>;
   close(reviewId: string, note?: string): Promise<ClosedResult>;
 };
 
@@ -101,6 +104,31 @@ const TOOLS = [
     },
   },
   {
+    name: 'add_notes',
+    description: 'Point out risky or unclear parts of your own changes, on lines of the diff, before the user reads them. Only when start_review says the user wants notes; refused otherwise. Returns { added }.',
+    inputSchema: {
+      type: 'object',
+      required: ['reviewId', 'notes'],
+      properties: {
+        reviewId: { type: 'string', description: 'Review ID' },
+        notes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['path', 'line', 'text'],
+            properties: {
+              path: { type: 'string', description: 'File as the diff names it, from the repository root' },
+              line: { type: 'integer', description: 'A line the diff shows, counted in the new file' },
+              endLine: { type: 'integer', description: 'The last line, for a range' },
+              side: { type: 'string', enum: ['old', 'new'], description: 'old to count lines in the old file, for removed code (default new)' },
+              text: { type: 'string', description: 'What to look at and why, in short Markdown' },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
     name: 'submit_replies',
     description: 'Capture the updated checkout and publish replies for a feedback batch, each with what you did about its thread, and a short summary of the round.',
     inputSchema: {
@@ -126,6 +154,19 @@ const TOOLS = [
           },
         },
         summary: { type: 'string', description: 'A short Markdown summary of this round for the reviewer, at most 4000 characters' },
+        checks: {
+          type: 'array',
+          description: 'The checks you ran after your changes, such as tests and lint, with their real results. Leave out checks you did not run.',
+          items: {
+            type: 'object',
+            required: ['name', 'status'],
+            properties: {
+              name: { type: 'string', description: 'For example the command: npm test' },
+              status: { type: 'string', enum: ['passed', 'failed', 'skipped'] },
+              detail: { type: 'string', description: 'One line on the result, for example "2 of 310 failed"' },
+            },
+          },
+        },
       },
     },
   },
@@ -220,6 +261,8 @@ function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>, requested
   if (joined.invited) steps.push('You joined the review the user started in the page; it holds their comments.');
   if (!joined.url) {
     steps.push('The review is already open in the user\'s browser. If they lost the tab, call open_review for a fresh link.');
+  } else if (joined.browser.status === 'skipped' && joined.browser.reason === 'page-open') {
+    steps.push('The prless page open in the user\'s browser shows the new review: tell them to switch to it there.');
   } else if (joined.browser.status === 'opened') {
     steps.push('The review is open in the user\'s browser.');
   } else {
@@ -227,6 +270,9 @@ function nextStep(joined: Awaited<ReturnType<McpAgentClient['join']>>, requested
   }
   if (joined.targetMismatch && requested) {
     steps.push(`Review ${joined.reviewId} compares ${describeTarget(joined.target, joined.branch)}, not ${describeTarget(requested, joined.branch)}. Ask the reviewer to switch it, or start another with new: true.`);
+  }
+  if (joined.notesWanted) {
+    steps.push('The user asks for your notes first: call add_notes with the few places in your changes that deserve a closer look and why.');
   }
   steps.push(joined.activeBatchId
     ? 'A feedback batch is waiting: call wait_for_feedback to receive it.'
@@ -300,7 +346,7 @@ export function createMcpHandler(
             ...(target ? { target } : {}), ...(invite === undefined ? {} : { invite }),
           });
           const { reviewId, reused, invited, url, browser, activeBatchId } = joined;
-          payload = { reviewId, reused, invited, url, browser, activeBatchId, target: joined.target, next: nextStep(joined, target) };
+          payload = { reviewId, reused, invited, url, browser, activeBatchId, target: joined.target, notesWanted: joined.notesWanted, next: nextStep(joined, target) };
         } else if (name === 'list_reviews') {
           payload = { reviews: await client.list({ path: pathArgument(args.path), all: optionalBoolean(args.all, 'all', false) }) };
         } else if (name === 'open_review') {
@@ -333,7 +379,14 @@ export function createMcpHandler(
             throw new Error('reviewId and batchId are required');
           }
           const replies = parseReplies(args.replies);
-          payload = await client.submit(args.reviewId, args.batchId, replies, optionalString(args.summary, 'summary'));
+          const { checks } = args;
+          if (checks !== undefined && !areChecks(checks)) throw new Error('checks must be at most 20 { name, status, detail? }, status passed, failed or skipped');
+          payload = await client.submit(args.reviewId, args.batchId, replies, optionalString(args.summary, 'summary'), ...(checks ? [checks] : []));
+        } else if (name === 'add_notes') {
+          if (!isNonemptyString(args.reviewId)) throw new Error('reviewId is required');
+          const notes = decodeNotes(args.notes);
+          if (!notes) throw new Error('notes must be an array of { path, line, endLine?, side?, text }');
+          payload = await client.note(args.reviewId, notes);
         } else if (name === 'close_review') {
           if (!isNonemptyString(args.reviewId)) throw new Error('reviewId is required');
           // The agent may end a review but never approve it: a verdict is refused, not ignored.

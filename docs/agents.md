@@ -13,15 +13,16 @@ Comments you write in the browser are saved locally as `open` and are **not** se
 
 ## Available MCP Tools
 
-When connected via `prless mcp`, the agent gets six tools. Each returns its result as JSON text.
+When connected via `prless mcp`, the agent gets seven tools. Each returns its result as JSON text.
 
 | Tool | Purpose |
 |---|---|
 | `start_review({ path?, new?, openBrowser?, base?, head?, invite? })` | Joins the open review of the Git checkout at `path` (default `"."`), or starts one, and opens it in your browser. Without `base` the review compares uncommitted changes; with `base` it compares the branch (or `head`) with that base (see [Reviewing a branch or a stack](#reviewing-a-branch-or-a-stack)). With `invite`, it joins the review you started in the page instead (see [Inviting an agent from the page](#inviting-an-agent-from-the-page)); `invite` takes no `new`, `base` or `head`. Returns `{ reviewId, reused, invited, url, browser, activeBatchId, target, next }`. `reused` is `true` when an open review of the same checkout was found; `new: true` always starts a new one. `invited` is `true` when the agent joined with an invitation. `url` is `null` when the review is already open in a connected browser tab (see below). `browser` is `{ status: "opened" }`, `{ status: "skipped", reason }` or `{ status: "failed", reason }`. `activeBatchId` names a batch that is already waiting. `next` is a short hint for the agent. `openBrowser: false` only returns the URL. |
 | `list_reviews({ path?, all? })` | Lists the open reviews of the checkout at `path` (default `"."`), newest first, as `{ reviews }`. With `all: true` it lists every review this agent joined, in any checkout, closed ones included. Each review is `{ reviewId, repoId, repoPath, branch, createdAt, updatedAt, closed, target, activeBatchId, batchDelivered, rounds, openComments, reviewerConnected }`. |
 | `open_review({ reviewId, openBrowser? })` | Mints a fresh reviewer link for a review and opens it, for a tab that was closed or lost. Returns `{ reviewId, url, browser }`. |
+| `add_notes({ reviewId, notes })` | Marks places in the agent's own changes that deserve a closer look, when you turned that on (see [Notes on the agent's own changes](#notes-on-the-agents-own-changes)). |
 | `wait_for_feedback({ reviewId, timeoutSeconds? })` | Waits until you click **Send to agent** or close the review. Returns `{ kind: "batch", reviewId, batchId, revisionId, feedback }`, where `feedback` is the batch with its `comments` inline, or `{ kind: "closed", reviewId, closedBy, verdict, note, hint }` (see [Closing a review](#closing-a-review)). After `timeoutSeconds` it returns `{ kind: "pending", reviewId, hint }`, and the agent calls it again. If another wait on the same review starts, the earlier one returns `{ kind: "superseded", reviewId, hint }` without feedback, and the agent stops that wait. |
-| `submit_replies({ reviewId, batchId, replies, summary? })` | Captures the updated checkout and publishes the replies, an array of `{ commentId, text, outcome? }` (may be empty to publish code changes only). `outcome` is `fixed`, `wont-fix` or `question`; `summary` is a short Markdown summary of the round (see [Outcomes and round summaries](#outcomes-and-round-summaries)). Returns `{ kind: "submitted", reviewId, batchId, revisionId }`, plus a `warning` when the agent's commits are not in the diff (see below). |
+| `submit_replies({ reviewId, batchId, replies, summary?, checks? })` | Captures the updated checkout and publishes the replies, an array of `{ commentId, text, outcome? }` (may be empty to publish code changes only). `outcome` is `fixed`, `wont-fix` or `question`; `summary` is a short Markdown summary of the round (see [Outcomes and round summaries](#outcomes-and-round-summaries)), and `checks` what the agent ran (see [Checks](#checks)). Returns `{ kind: "submitted", reviewId, batchId, revisionId }`, plus a `warning` when the agent's commits are not in the diff (see below). |
 | `close_review({ reviewId, note? })` | Ends the review from the agent side, for example when the user asks it to stop. It never approves the work and takes no verdict. Returns `{ kind: "closed", reviewId, closedBy, verdict, note }`; if you had already closed the review, that is your closure, with your verdict. |
 
 The agent token that authorizes these calls stays in a private file in the prless data directory; the tools never return it to the model.
@@ -89,6 +90,28 @@ A submission can also carry a `summary` of the round, in Markdown. It is trimmed
 
 The old reply shape `{ commentId, text }` still works everywhere; an `outcome` other than the three values is refused.
 
+### Labels and suggested changes
+
+A comment can have a `label`:
+
+| `label` | What the reviewer means |
+|---|---|
+| `blocking` | Must be fixed before approval |
+| `nit` | Optional polish |
+| `question` | Wants an answer rather than a change |
+
+A comment that proposes exact code carries a `suggestion`: `{ path, startLine, endLine, original, replacement }`. The lines `startLine` to `endLine` of `path` should become `replacement`, unchanged; an empty `replacement` deletes them. `original` is what those lines held when the comment was written, to find them again when they moved. An agent that disagrees with a suggestion says so in its reply instead of applying something else.
+
+### Notes on the agent's own changes
+
+With **Settings → Ask agents to annotate their changes** on (it is off by default), `start_review` and `join` return `notesWanted: true` for a review without notes. The agent then marks risky or unclear places before you read them, with `add_notes` or `prless --agent note <review-id> --notes <file>`. A note is `{ path, line, endLine?, side?, text }`: its lines must be in the diff, counted in the new file, or in the old one with `side: "old"`. A review holds at most 50. While the setting is off, notes are refused.
+
+You see each note under its line, with **Comment** to answer it and **Dismiss** to put it away. A note whose code changed is no longer shown.
+
+### Checks
+
+A submission can report what the agent ran, as `checks`: `[{ name, status, detail? }]` with the status `passed`, `failed` or `skipped`, at most 20. The Rounds card shows them. They are the agent's word: prless runs nothing itself.
+
 ### Closing a review
 
 You close a review from the page with **Close review**, which asks for a verdict and an optional note to the agent (at most 4000 characters):
@@ -105,7 +128,7 @@ The agent can end a review too, with `close_review` or `prless --agent close`, f
 
 ### Opening the browser
 
-`start_review`, `open_review`, `prless --agent join` and `prless --agent open` open the review in your browser (`open` on macOS, `xdg-open` elsewhere). They skip it, report the reason and still return or print the URL when:
+`start_review`, `open_review`, `prless --agent join` and `prless --agent open` open the review in your browser (`open` on macOS, `rundll32` on Windows, `xdg-open` elsewhere). They skip it, report the reason and still return or print the URL when:
 
 | Reason | When |
 |---|---|
@@ -113,7 +136,7 @@ The agent can end a review too, with `close_review` or `prless --agent close`, f
 | `ci` | `CI` is set |
 | `ssh` | `SSH_CONNECTION` or `SSH_TTY` is set. The URL points at `127.0.0.1` on the remote machine: forward the port (for example `ssh -L <port>:127.0.0.1:<port>`) to open it locally. |
 | `no-display` | Linux without `DISPLAY` or `WAYLAND_DISPLAY` |
-| `unsupported-platform` | Windows: open the printed URL yourself |
+| `page-open` | A prless page is open and shows new reviews itself (Settings → Show new agent reviews in this tab). `url` still works. |
 | `reviewer-connected` | A reused review whose tab is already connected (`url` is `null`) |
 
 A failed opener (not installed, non-zero exit) gives `{ status: "failed", reason }`. `PRLESS_NO_OPEN=1` also stops the classic `prless` command from opening a browser.
@@ -221,6 +244,10 @@ prless --agent join . --wait
 # 2. Wait for a batch, or resume waiting after Ctrl-C (the review stays open)
 prless --agent wait <review-id>
 
+# Only when join printed "notesWanted": true, and before waiting: notes on your own changes
+#    stdout: {"kind":"noted","reviewId":"...","added":1}
+prless --agent note <review-id> --notes notes.json
+
 # 3. Publish fixes and per-thread replies, then wait for the next batch
 prless --agent submit <review-id> --batch <batch-id> --replies replies.json --wait
 
@@ -253,7 +280,7 @@ prless --agent open <review-id> [--no-open]
 
 A batch result is `{"kind":"batch","reviewId":"...","batchId":"...","revisionId":"...","feedbackPath":"..."}`; read the comments from the JSON file at `feedbackPath`. The CLI wait has no time limit: it returns only on a batch or when the review is closed. A closed result is `{"kind":"closed","reviewId":"...","closedBy":"reviewer","verdict":"approved-commit","note":"Squash before pushing"}`, and stderr says it in words, for example `The reviewer closed the review: Approve and commit. Note: Squash before pushing` or `The agent closed the review.` If another wait on the same review starts, the earlier one prints `{"kind":"superseded","reviewId":"..."}` and exits with status 0: stop that wait.
 
-`--replies` takes a JSON file holding either an array of replies, or an object with the replies and an optional round summary:
+`--replies` takes a JSON file holding either an array of replies, or an object with the replies, an optional round summary and optional checks:
 
 ```json
 {
@@ -261,7 +288,8 @@ A batch result is `{"kind":"batch","reviewId":"...","batchId":"...","revisionId"
     { "commentId": "...", "text": "Renamed it.", "outcome": "fixed" },
     { "commentId": "...", "text": "Should this be JSON?", "outcome": "question" }
   ],
-  "summary": "Renamed the helper; one question about the format."
+  "summary": "Renamed the helper; one question about the format.",
+  "checks": [{ "name": "npm test", "status": "passed" }]
 }
 ```
 

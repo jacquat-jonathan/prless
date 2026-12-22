@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { PickFolder } from '../../out/os/folder-picker';
 import { existsSync, statSync } from 'node:fs';
@@ -6,21 +7,29 @@ import type { AddressInfo } from 'node:net';
 import { extname, join, resolve, sep } from 'node:path';
 import { ReviewerError, ReviewStorageError, AgentStorageError } from '../../../application/review-errors';
 import type { createReviewUseCases } from '../../../application/review';
-import type { Query, RepoInfo, RepositoryRegistry } from '../../../application/review-model';
+import type { Preferences, Query, RepoInfo, RepositoryRegistry } from '../../../application/review-model';
 import type { ReviewErrorResponse } from '../../../contracts/http/review-contract';
 import type { CommentStatusAction } from '../../../domain/comment';
 import type { CommentStatus } from '../../../domain/types';
-import { decodeCommentInput, isNonemptyString, isRecord } from '../../../contracts/review-value';
+import { decodeCommentInput, isCommentLabel, isNonemptyString, isRecord } from '../../../contracts/review-value';
 import type { createSubscriptions } from './subscriptions';
 import type { createAgentReviews } from '../../../application/agent-review';
 import { AgentReviewError } from '../../../domain/agent-review';
 import { createAgentRoutes } from './agent-routes';
+import { imageOf } from './image-query';
+import { createPresence } from './presence';
+import { createWorkspaceRoutes } from './workspace-routes';
+import type { createHistory } from '../../../application/history';
+import { KEY_HEADER } from '../../out/filesystem/server-key';
 
 const statusActions = {
   sent: 'confirmCopy',
   resolved: 'resolve',
   open: 'reopen',
 } satisfies Record<Exclude<CommentStatus, 'answered'>, CommentStatusAction>;
+
+/** What a repository answers itself, whatever review the request names. */
+const KEYED_RESOURCES = new Set(['events', 'branches', 'file']);
 
 function isCommentStatus(value: unknown): value is keyof typeof statusActions {
   return typeof value === 'string' && Object.hasOwn(statusActions, value);
@@ -32,12 +41,29 @@ class HttpError extends Error {
   }
 }
 
+/** Larger bodies are refused; a comment with a long quoted range stays far below. */
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+/** The page runs only its own files, talks only to this server and cannot be framed by another page. */
+const SECURITY_HEADERS = {
+  'content-security-policy': [
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "img-src 'self' data: blob:",
+    "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  ].join('; '),
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'cross-origin-resource-policy': 'same-origin',
+};
+
+const digest = (value: string) => createHash('sha256').update(value).digest();
+
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
   '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon',
 };
 
-export function createHttpServer({ webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, pickFolder = null }: {
+export function createHttpServer({ webDir, reviews, registry, subscriptions, agentReviews, checkoutRoot, key, history, preferences, pickFolder = null }: {
   webDir: string;
   reviews: ReturnType<typeof createReviewUseCases>;
   registry: RepositoryRegistry;
@@ -45,6 +71,10 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
   agentReviews: ReturnType<typeof createAgentReviews>;
   /** The canonical top level of the checkout holding a path; an agent review belongs to one checkout. */
   checkoutRoot: (path: string) => Promise<string>;
+  history: ReturnType<typeof createHistory>;
+  preferences: { read: () => Preferences; write: (preferences: Preferences) => Preferences };
+  /** What every request outside a review's own routes must carry; null lets anyone in, for tests only. */
+  key: string | null;
   /** The native folder dialog for adding a repository; null where the platform has none. */
   pickFolder?: PickFolder | null;
 }) {
@@ -73,7 +103,12 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
 
   async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
+    let size = 0;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > MAX_BODY_BYTES) throw new HttpError(413, 'The request is too large', 'too_large');
+      chunks.push(chunk as Buffer);
+    }
     if (!chunks.length) return {};
 
     let value: unknown;
@@ -86,7 +121,26 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
     return value;
   }
 
+  const expectedKey = key === null ? null : digest(key);
+  function requireKey(req: http.IncomingMessage, given = req.headers[KEY_HEADER]) {
+    if (!expectedKey || (typeof given === 'string' && timingSafeEqual(digest(given), expectedKey))) return;
+    throw new HttpError(403, 'This page has no valid key for the prless server. Run prless in a repository for a fresh link.', 'key_required');
+  }
+
+  const presence = createPresence();
+  const workspaceRoutes = createWorkspaceRoutes({
+    registry, agentReviews, history, preferences, presence, readBody, send,
+    invalid: (message, status = 400, code) => new HttpError(status, message, code),
+  });
   const agentRoutes = createAgentRoutes({
+    key,
+    requireKey,
+    pageOpen: () => presence.anyOpen(),
+    readImage: (id, target, path, side) => {
+      const repo = registry.get(id);
+      if (!repo) throw new HttpError(404, `Unknown repo "${id}"`, 'not_found');
+      return reviews.readImage(repo.path, target, path, side);
+    },
     reviews: agentReviews,
     registerRepo: (path: string) => registry.register(path),
     checkoutRoot,
@@ -137,6 +191,15 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
 
     if (pathname.startsWith('/api/agent/')) return agentRoutes.protocol(req, res, url);
 
+    const m = /^\/api\/repos\/([^/]+)\/(.+)$/.exec(pathname);
+    const agentReview = url.searchParams.get('review');
+    // An agent review's own data needs that review's reviewer token instead, which its routes check.
+    const reviewRoute = !!m && agentReview !== null && !KEYED_RESOURCES.has(m[2]);
+    // The browser's EventSource cannot send a header, so the event stream takes the key from its address.
+    if (!reviewRoute) requireKey(req, m?.[2] === 'events' ? url.searchParams.get('key') ?? undefined : undefined);
+
+    if (await workspaceRoutes(req, res, url)) return;
+
     if (pathname === '/api/repos/pick' && method === 'POST') {
       if (!pickFolder) throw new HttpError(501, 'Folder picker is only supported on macOS', 'not_implemented');
       let picked: string | null;
@@ -157,7 +220,12 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
       }
     }
 
-    const m = /^\/api\/repos\/([^/]+)\/(.+)$/.exec(pathname);
+    const listed = /^\/api\/repos\/([^/]+)$/.exec(pathname);
+    if (listed && method === 'DELETE') {
+      if (!registry.remove(listed[1])) throw new HttpError(404, `Unknown repo "${listed[1]}"`, 'not_found');
+      return send(res, 200, { ok: true });
+    }
+
     if (!m) throw new HttpError(404, 'Not found', 'not_found');
     const repo = registry.get(m[1]);
     if (!repo) throw new HttpError(404, `Unknown repo "${m[1]}"`, 'not_found');
@@ -172,11 +240,20 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
       return send(res, 200, await reviews.readFileLines(repo.path, path, ref));
     }
 
-    const agentReview = url.searchParams.get('review');
     if (agentReview !== null) return agentRoutes.review(req, res, repo.id, rest, agentReview);
 
     const query = queryFor(url);
     if (rest === 'diff' && method === 'GET') return send(res, 200, await reviews.readReview(repo.path, query));
+    if (rest === 'commits' && method === 'GET') return send(res, 200, await reviews.listCommits(repo.path, query));
+    if (rest === 'image' && method === 'GET') {
+      const { path, side } = imageOf(url.searchParams);
+      return send(res, 200, await reviews.readImage(repo.path, query, path, side));
+    }
+    if (rest === 'since' && method === 'GET') return send(res, 200, await reviews.changesSince(repo.path, query));
+    if (rest === 'looked-at' && method === 'POST') {
+      await readBody(req);
+      return send(res, 200, await reviews.markLookedAt(repo.path, query));
+    }
     if (rest === 'agent-review' && method === 'POST') {
       // No token, like every classic route: this creates a new review and hands out credentials for it alone.
       await readBody(req);
@@ -202,9 +279,10 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
     }
     const comment = /^comments\/([^/]+)$/.exec(rest);
     if (comment && method === 'PATCH') {
-      const { text } = await readBody(req);
+      const { text, label } = await readBody(req);
       if (typeof text !== 'string') throw new HttpError(400, 'A comment edit needs text');
-      const results = await reviews.changeComments(repo.path, query, [comment[1]], { type: 'edit', text });
+      if (label != null && !isCommentLabel(label)) throw new HttpError(400, 'Unknown comment label');
+      const results = await reviews.changeComments(repo.path, query, [comment[1]], { type: 'edit', text, label });
       const result = results.get(comment[1]);
       return send(res, 200, result && 'comment' in result ? result.comment : null);
     }
@@ -223,6 +301,7 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
   }
 
   const server = http.createServer((req, res) => {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
     handle(req, res).catch((e: unknown) => {
       if (res.destroyed) return;
       if (res.headersSent) return res.end();

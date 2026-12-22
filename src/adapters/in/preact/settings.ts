@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { EDITORS, type EditorChoice } from './editor';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type Layout = 'unified' | 'split';
@@ -47,6 +48,14 @@ export type Settings = {
   confirmSendToAgent: boolean;
   /** Mark the tab title, and notify once allowed, when the agent answers while the page is not in front. */
   notifyOnAnswer: boolean;
+  /** Show new agent reviews in this tab instead of letting each open one of its own. */
+  openInThisTab: boolean;
+  /** Show lines that changed in whitespace only as unchanged. */
+  ignoreWhitespace: boolean;
+  /** The editor that file and line links open. */
+  editor: EditorChoice;
+  /** The link for an editor not listed, with {path} and {line}. */
+  editorTemplate: string;
 };
 
 export const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20] as const;
@@ -70,6 +79,10 @@ export const DEFAULT_SETTINGS: Settings = {
   promptCode: true,
   confirmSendToAgent: true,
   notifyOnAnswer: true,
+  openInThisTab: true,
+  ignoreWhitespace: false,
+  editor: 'none',
+  editorTemplate: '',
 };
 
 const KEY = 'reviewer.settings';
@@ -126,6 +139,10 @@ export function loadSettings(): Settings {
     promptCode: bool(saved.promptCode, d.promptCode),
     confirmSendToAgent: bool(saved.confirmSendToAgent, d.confirmSendToAgent),
     notifyOnAnswer: bool(saved.notifyOnAnswer, d.notifyOnAnswer),
+    openInThisTab: bool(saved.openInThisTab, d.openInThisTab),
+    ignoreWhitespace: bool(saved.ignoreWhitespace, d.ignoreWhitespace),
+    editor: oneOf(saved.editor, EDITORS.map(([choice]) => choice), d.editor),
+    editorTemplate: text(saved.editorTemplate, d.editorTemplate),
   };
 }
 

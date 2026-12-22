@@ -1,5 +1,8 @@
 import { applyCommentCommand, type CommentCommand, type ThreadEntry } from './comment';
-import { REPLY_OUTCOMES, VERDICTS, type Comment, type CompareTarget, type ReplyOutcome, type Verdict } from './types';
+import { CHECK_STATUSES, REPLY_OUTCOMES, VERDICTS, type Check, type Comment, type CompareTarget, type ReplyOutcome, type Verdict } from './types';
+import { shortRef } from './prompt';
+import type { Suggestion } from './suggestion';
+import type { AgentNote } from './notes';
 
 export type AgentReplyInput = { commentId: string; text: string; outcome?: ReplyOutcome };
 export type AgentReply = AgentReplyInput & {
@@ -9,8 +12,9 @@ export type AgentReply = AgentReplyInput & {
   author: 'agent';
 };
 export type AgentRevision = { id: string; branch: string; capturedAt: string };
-/** A batched comment; a reply carries the earlier comments of its thread and the agent's answers to them. */
-export type FeedbackComment = Comment & { thread?: ThreadEntry[] };
+/** A batched comment; a reply carries the earlier comments of its thread and the agent's answers to them, and a
+ *  comment with a suggestion the exact change it asks for. */
+export type FeedbackComment = Comment & { thread?: ThreadEntry[]; suggestion?: Suggestion };
 
 export type AgentFeedback = {
   id: string;
@@ -28,6 +32,22 @@ export function optionalText(value: string | undefined, field: string): string |
   const text = value?.trim() ?? '';
   if (text.length > MAX_TEXT_LENGTH) throw new AgentReviewError('invalid', `${field} must be at most ${MAX_TEXT_LENGTH} characters`);
   return text || null;
+}
+
+/** At most this many checks in a round, each with a short name and an optional detail. */
+export const MAX_CHECKS = 20;
+const MAX_CHECK_NAME = 80;
+const MAX_CHECK_DETAIL = 1000;
+
+/** Whether a value lists checks the review can hold. */
+export function areChecks(value: unknown): value is Check[] {
+  const short = (text: unknown, max: number) => typeof text === 'string' && !!text.trim() && text.length <= max;
+  return Array.isArray(value) && value.length <= MAX_CHECKS && value.every((check: unknown) => {
+    if (!check || typeof check !== 'object') return false;
+    const { name, status, detail } = check as Record<string, unknown>;
+    return short(name, MAX_CHECK_NAME) && (CHECK_STATUSES as readonly unknown[]).includes(status)
+      && (detail === undefined || short(detail, MAX_CHECK_DETAIL));
+  });
 }
 
 export function isReplyOutcome(value: unknown): value is ReplyOutcome {
@@ -50,6 +70,8 @@ export type AgentRound = {
   sentAt: string;
   answeredAt: string | null;
   replies: number;
+  /** What the agent ran before answering, as it reported it. */
+  checks: Check[];
   comparable: boolean;
 };
 
@@ -75,7 +97,7 @@ export type Commits = { base: string | null; tip: string | null };
  *  revisions stored before snapshots were taken and when taking one failed. */
 export type Revision = AgentRevision & { patch: string; target: CompareTarget; commits?: Commits; tree?: string };
 /** `summary`, when present, is the agent's nonempty Markdown summary of the round. */
-type Submission = { revisionId: string; replies: AgentReplyInput[]; summary?: string };
+type Submission = { revisionId: string; replies: AgentReplyInput[]; summary?: string; checks?: Check[] };
 export type Batch = AgentFeedback & {
   /** The range the batch was captured with; its submission is captured with the same one. */
   target: CompareTarget;
@@ -102,6 +124,8 @@ export type ReviewSession = {
   revisions: Revision[];
   batches: Batch[];
   replies: AgentReply[];
+  /** What the agent pointed out itself, when the reviewer asked for it. */
+  notes?: AgentNote[];
 };
 
 /** Reviewer links kept per review; issuing another drops the oldest. */
@@ -194,6 +218,7 @@ export function reviewRounds(review: ReviewSession): AgentRound[] {
       sentAt: sent.capturedAt,
       answeredAt: answer?.capturedAt ?? null,
       replies: batch.submission?.replies.length ?? 0,
+      checks: batch.submission?.checks ?? [],
       comparable: !!sent.tree && !!answer?.tree,
     };
   });
@@ -304,7 +329,7 @@ export function sameTarget(a: CompareTarget, b: CompareTarget): boolean {
 
 /** The range in words, for messages to the agent and the human. `branch` names HEAD when the target has no head. */
 export function describeTarget(target: CompareTarget, branch = 'HEAD'): string {
-  if (target.mode === 'branch') return `${target.head ?? branch} against ${target.base}`;
+  if (target.mode === 'branch') return `${shortRef(target.head ?? branch)} against ${shortRef(target.base!)}`;
   return target.head ? `uncommitted changes against ${target.head}` : 'uncommitted changes';
 }
 
@@ -353,7 +378,7 @@ export function sortedReplies(replies: AgentReplyInput[]): AgentReplyInput[] {
 
 /** Publishes the agent's answer to a batch. Every outcome answers a thread left unchanged since the batch. */
 export function publishSubmission(
-  review: ReviewSession, batch: Batch, revision: Revision, replies: AgentReplyInput[], newId: () => string, summary: string | null,
+  review: ReviewSession, batch: Batch, revision: Revision, replies: AgentReplyInput[], newId: () => string, summary: string | null, checks: Check[] = [],
 ) {
   for (const reply of replies) {
     review.replies.push({ id: newId(), batchId: batch.id, revisionId: revision.id, ...reply, author: 'agent' });
@@ -361,6 +386,6 @@ export function publishSubmission(
       changeThread(review, reply.commentId, { type: 'answer' });
     }
   }
-  batch.submission = { revisionId: revision.id, replies, ...(summary === null ? {} : { summary }) };
+  batch.submission = { revisionId: revision.id, replies, ...(summary === null ? {} : { summary }), ...(checks.length ? { checks } : {}) };
   review.revisions.push(revision);
 }
