@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRegistry } from '../src/adapters/out/filesystem/registry';
@@ -53,6 +53,19 @@ describe('repository registry', () => {
     const dir = await mkdtemp(join(tmpdir(), 'reviewer-registry-'));
     const registry = createRegistry(dir, async () => dir);
     expect(registry.get(await registry.register(join(dir, 'src')))?.path).toBe(dir);
+  });
+
+  it('knows a folder by any path that leads to it, and keeps the path it was added by', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'reviewer-registry-'));
+    const [folder, link] = [join(dir, 'folder'), join(dir, 'link')];
+    await mkdir(folder);
+    await symlink(folder, link, 'junction');
+    const registry = createRegistry(dir, vi.fn());
+    const id = await registry.register(link);
+    expect(await registry.register(folder)).toBe(id);
+    expect(await registry.register(await realpath(folder))).toBe(id);
+    expect(registry.list()).toEqual([{ id, path: link, name: 'link' }]);
+    expect(await registry.register(join(dir, 'gone'))).not.toBe(await registry.register(join(dir, 'gone too')));
   });
 
   it('does not publish an entry if its file cannot be saved', async () => {

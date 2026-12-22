@@ -42,6 +42,7 @@ All notable changes to `prless` will be documented in this file.
 ### Fixed
 - Works from a global install on Windows, and with Git configurations that change how diffs are printed.
 - Reviews in Git worktrees refresh, many untracked files load fast, and `prless stop` stops only a prless server.
+- A repository reached both through a symlink and by its real path is listed once.
 - The path of a changed file whose name holds ` b/` was cut short.
 - The top bar no longer overlaps or clips its buttons in a narrow window: **Invite agent** is a bordered button that shrinks to its icon, and **Notify me** moves to Settings below 800 px.
 - The agent's state is shown in words beside its dot (connected, not waiting, not joined, the closing verdict), and red is kept for a review that could not be loaded.

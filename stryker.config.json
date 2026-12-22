@@ -17,6 +17,7 @@
   "testFiles": [
     "test/agentReview*.test.ts",
     "test/agentHttp.test.ts",
+    "test/workspaceHttp.test.ts",
     "test/agentAdapter.test.ts",
     "test/anchor.test.ts",
     "test/parse.test.ts",

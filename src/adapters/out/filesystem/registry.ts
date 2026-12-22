@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { RepoInfo, RepositoryRegistry } from '../../../application/review-model';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
@@ -27,6 +27,15 @@ function decodeRegistry(saved: string): Map<string, RepoInfo> | undefined {
     repos.set(entry.id, { id: entry.id, path: entry.path, name: entry.name });
   }
   return repos;
+}
+
+/** The folder a path leads to, or null when nothing is there. */
+function folderAt(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
 }
 
 /** `locate` refuses a path that is not a repository and may answer with the checkout that holds it. */
@@ -67,6 +76,10 @@ export function createRegistry(
       const fullPath = (await locate(requested)) ?? requested;
       const id = createHash('sha1').update(fullPath).digest('hex').slice(0, 10);
       if (repos.has(id)) return id;
+      // One folder reached by two paths, as through a symlink, is one repository: the path it was added by stays.
+      const folder = folderAt(fullPath);
+      const known = folder && [...repos.values()].find(repo => folderAt(repo.path) === folder);
+      if (known) return known.id;
       const repo = { id, path: fullPath, name: basename(fullPath) || fullPath };
       save([...repos.values(), repo]);
       repos.set(id, repo);
