@@ -3,7 +3,7 @@ name: Validate
 on:
   pull_request:
   push:
-    branches: [main, 'claude/clever-curie-bbc3f4']
+    branches: [main]
   workflow_call:
 
 concurrency:
