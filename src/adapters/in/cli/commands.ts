@@ -3,6 +3,7 @@ import { accessSync, constants, copyFileSync, existsSync, mkdirSync, rmSync } fr
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { logFilePath, readRecentLogs } from '../../out/filesystem/logger';
+import { deleteLeftovers, findLeftovers } from '../../out/filesystem/clean';
 import { isRunning, readServerInfo, serverInfoFile, type ServerInfo } from '../../out/local/server-info';
 import { isStaleLock, startLockFile } from '../../out/local/start-lock';
 
@@ -157,6 +158,35 @@ export async function runStop(
   rmSync(serverInfoFile(dataDir), { force: true });
   log('No prless server is running there. Cleaned up stale server.json.');
   return 0;
+}
+
+const megabytes = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+/** Lists what is stored and no longer needed, and deletes it only when asked to. */
+export async function runClean(
+  dataDir: string, { days = 30, yes = false }: { days?: number; yes?: boolean } = {}, log: (line: string) => void = console.log,
+): Promise<number> {
+  const leftovers = await findLeftovers(dataDir, days);
+  if (!leftovers.length) {
+    log(`Nothing to clean: no finished review is older than ${days} days.`);
+    return 0;
+  }
+  for (const { label, bytes } of leftovers) log(`${megabytes(bytes).padStart(10)}  ${label}`);
+  const total = `${leftovers.length} finished ${leftovers.length === 1 ? 'review' : 'reviews'}, ${megabytes(leftovers.reduce((sum, { bytes }) => sum + bytes, 0))}`;
+  if (yes) await deleteLeftovers(leftovers);
+  log(yes ? `Deleted ${total}.` : `${total}. Delete them with: prless clean --yes${days === 30 ? '' : ` --days ${days}`}`);
+  return 0;
+}
+
+/** The options of `prless clean`, or null when they are not understood. */
+export function cleanOptions(args: string[]): { days?: number; yes?: boolean } | null {
+  const options: { days?: number; yes?: boolean } = {};
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--yes') options.yes = true;
+    else if (args[i] === '--days' && /^\d+$/.test(args[i + 1] ?? '')) options.days = Number(args[++i]);
+    else return null;
+  }
+  return options;
 }
 
 export function runLogs(dataDir: string, count = 50, log: (line: string) => void = console.log): number {

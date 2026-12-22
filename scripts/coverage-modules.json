@@ -53,7 +53,8 @@
     "src/adapters/out/filesystem/logger.ts",
     "src/adapters/out/local/server-info.ts",
     "src/adapters/out/local/start-lock.ts",
-    "src/adapters/out/filesystem/server-key.ts"
+    "src/adapters/out/filesystem/server-key.ts",
+    "src/adapters/out/filesystem/clean.ts"
   ],
   "session": [
     "src/adapters/in/preact/App.tsx",

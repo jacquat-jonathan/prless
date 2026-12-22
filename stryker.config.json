@@ -5,12 +5,23 @@
   "concurrency": 2,
   "mutate": [
     "src/domain/agent-review.ts",
-    "src/application/agent-review.ts"
+    "src/application/agent-review.ts",
+    "src/domain/anchor.ts",
+    "src/domain/comment.ts",
+    "src/adapters/out/git/parse.ts",
+    "src/adapters/out/git/quote.ts",
+    "src/adapters/out/git/untracked.ts",
+    "src/adapters/out/git/git.ts"
   ],
   "testFiles": [
     "test/agentReview*.test.ts",
     "test/agentHttp.test.ts",
-    "test/agentAdapter.test.ts"
+    "test/agentAdapter.test.ts",
+    "test/anchor.test.ts",
+    "test/parse.test.ts",
+    "test/git*.test.ts",
+    "test/stackedPr.test.ts",
+    "test/domain/*.test.ts"
   ],
   "ignorePatterns": [
     "/.artefact",

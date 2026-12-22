@@ -35,7 +35,7 @@
     "test:coverage": "vitest run --coverage && node scripts/check-coverage.mjs",
     "validate": "npm run typecheck && npm run lint && npm run lint:fixtures && npm run build && npm run test:coverage && npm run test:mutations && npm run test:e2e",
     "test:e2e": "playwright test",
-    "test:mutations": "stryker run",
+    "test:mutations": "node scripts/mutations.mjs",
     "smoke": "node scripts/smoke.mjs",
     "screenshots": "node scripts/screenshots.mjs"
   },
