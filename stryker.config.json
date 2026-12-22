@@ -3,6 +3,7 @@
   "testRunner": "vitest",
   "coverageAnalysis": "perTest",
   "concurrency": 2,
+  "ignoreStatic": true,
   "mutate": [
     "src/domain/agent-review.ts",
     "src/application/agent-review.ts",

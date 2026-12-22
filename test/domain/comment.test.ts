@@ -72,4 +72,30 @@ describe('threadBefore', () => {
     ]);
     expect(Object.keys(thread[2])).toEqual(['author', 'text']);
   });
+
+  it('goes up to the first comment, and ends when the thread turns on itself', () => {
+    const at = (id: string, parentId?: string) => ({ ...comment('open'), id, text: id, parentId });
+    const [root, middle, leaf] = [at('root'), at('middle', 'root'), at('leaf', 'middle')];
+    expect(threadBefore(leaf, [leaf, middle, root]).map((entry) => entry.text)).toEqual(['root', 'middle']);
+    expect(threadBefore(root, [root])).toEqual([]);
+    expect(threadBefore(at('leaf', 'gone'), [root])).toEqual([]);
+    const [a, b, c] = [at('a', 'b'), at('b', 'c'), at('c', 'b')];
+    expect(threadBefore(a, [a, b, c]).map((entry) => entry.text)).toEqual(['c', 'b']);
+    expect(threadBefore(at('b', 'c'), [b, c]).map((entry) => entry.text)).toEqual(['c']);
+  });
+
+  it('answers only a comment that was sent', () => {
+    for (const status of ['open', 'answered', 'resolved'] as const) expect(applyCommentCommand(comment(status), { type: 'answer' }).kind).toBe('unchanged');
+    expect(applyCommentCommand(comment('sent'), { type: 'answer' })).toMatchObject({ kind: 'updated', comment: { status: 'answered' } });
+  });
+
+  it('sets, keeps and removes a label with an edit', () => {
+    const labelled = { ...comment('open'), text: 't', label: 'nit' as const };
+    const edit = (label?: 'blocking' | 'nit' | null, text = 't') => applyCommentCommand(labelled, { type: 'edit', text, label });
+    expect(edit()).toEqual({ kind: 'unchanged', comment: labelled });
+    expect(edit('nit').kind).toBe('unchanged');
+    expect(edit('blocking')).toMatchObject({ kind: 'updated', comment: { label: 'blocking' } });
+    expect(edit(undefined, 'u')).toMatchObject({ kind: 'updated', comment: { text: 'u', label: 'nit' } });
+    expect(edit(null)).toEqual({ kind: 'updated', comment: { ...comment('open'), text: 't' } });
+  });
 });

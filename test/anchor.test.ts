@@ -62,4 +62,28 @@ describe('reanchor', () => {
     const c: Comment = { id: 'o', scope: 'overall', text: 't', status: 'open', outdated: false, createdAt: 'x' };
     expect(reanchor(c, []).outdated).toBe(false);
   });
+
+  it('needs the whole code on lines that follow each other, in the same file', () => {
+    const c = lineComment(2, ['a', 'b']);
+    expect(reanchor(c, [file('A.kt', [add(2, 'a'), add(9, 'b')])]).outdated).toBe(true);
+    const found = reanchor(c, [file('B.kt', [add(2, 'a'), add(3, 'b')]), file('A.kt', [add(7, 'a'), add(8, 'b')])]);
+    expect(found).toMatchObject({ outdated: false, anchor: { startLine: 7, endLine: 8 } });
+  });
+
+  it('keeps the first of two places equally near', () => {
+    const c = lineComment(5, ['a']);
+    expect(reanchor(c, [file('A.kt', [add(1, 'x'), add(4, 'a'), add(6, 'a')])]).anchor?.startLine).toBe(4);
+    expect(reanchor(c, [file('A.kt', [add(1, 'a'), add(4, 'a')])]).anchor?.startLine).toBe(4);
+  });
+
+  it('a comment on a file is outdated when that file left, whatever others there are', () => {
+    const c: Comment = { ...lineComment(1, []), scope: 'file', path: 'A.kt', anchor: undefined };
+    expect(reanchor(c, [file('B.kt', [])]).outdated).toBe(true);
+    expect(reanchor(c, [file('B.kt', []), file('A.kt', [])]).outdated).toBe(false);
+  });
+
+  it('gives an overall comment back as it is, also with an anchor left on it', () => {
+    const c: Comment = { ...lineComment(1, ['a']), scope: 'overall' };
+    expect(reanchor(c, [])).toBe(c);
+  });
 });

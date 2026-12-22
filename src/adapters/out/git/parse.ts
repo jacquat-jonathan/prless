@@ -11,8 +11,9 @@ function pathsFromHeader(header: string): string {
   // Git quotes each side that needs it on its own: "a/x\ty" "b/x\ty", or a/old "b/ne\tw" for a rename.
   const quoted = /("(?:[^"\\]|\\.)*")$/.exec(rest);
   if (quoted) return unquotePath(quoted[1]).slice(2);
-  const len = (rest.length - 4) / 2;
-  if (Number.isInteger(len) && len > 0) return rest.slice(2, 2 + len);
+  // "a/" + path + " b/" + path: compared as a whole, since the path itself can hold " b/".
+  const path = rest.slice(2, 2 + (rest.length - 5) / 2);
+  if (rest === `a/${path} b/${path}`) return path;
   const m = /^a\/(.+) b\/(.+)$/.exec(rest);
   return m ? m[2] : rest;
 }
