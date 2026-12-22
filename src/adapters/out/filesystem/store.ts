@@ -44,7 +44,7 @@ function decodeAbout(raw: string): About | undefined {
   return (mode === 'uncommitted' || mode === 'branch') && optional ? value as About : undefined;
 }
 
-export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewStorage & { list(): Promise<StoredReview[]> } {
+export function createStore(dataDir: string, files: ReviewFiles = fs): ReviewStorage & { list: () => Promise<StoredReview[]> } {
   const dir = join(dataDir, 'repos');
   const locks = new Map<string, Promise<void>>();
 

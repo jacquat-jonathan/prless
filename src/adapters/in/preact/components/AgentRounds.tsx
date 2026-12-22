@@ -1,5 +1,5 @@
 import type { AgentReply, AgentRound } from '../../../../domain/agent-review';
-import type { ReplyOutcome } from '../../../../domain/types';
+import type { Check, ReplyOutcome } from '../../../../domain/types';
 import { Markdown } from './Markdown';
 import { UNAVAILABLE_ROUND_REASON, UNAVAILABLE_ROUND_SHORT } from './RoundPicker';
 
@@ -10,6 +10,23 @@ export function counts(replies: AgentReply[]): string {
   const parts = COUNTED.map(([outcome, label]) => [replies.filter((reply) => reply.outcome === outcome).length, label] as const);
   parts.push([replies.filter((reply) => !reply.outcome).length, 'answered']);
   return parts.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`).join(' · ');
+}
+
+const CHECK_MARKS: Record<Check['status'], string> = { passed: '✓', failed: '✕', skipped: '–' };
+
+/** What the agent ran before answering, as it reported it; prless runs nothing itself. */
+function Checks({ checks }: { checks: Check[] }) {
+  if (!checks.length) return null;
+  return (
+    <ul class="round-checks" aria-label="Checks the agent ran">
+      {checks.map(({ name, status, detail }) => (
+        <li key={name} class={`check-${status}`} title={`Reported by the agent: ${status}`}>
+          <span aria-hidden="true">{CHECK_MARKS[status]}</span> {name} <span class="check-status">{status}</span>
+          {detail && <span class="check-detail">{detail}</span>}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 type ShowChanges = ((batchId: string) => void) | undefined;
@@ -41,6 +58,7 @@ function Round({ round, replies, onShowChanges }: { round: AgentRound; replies: 
       </div>
       {/* The summary is the agent's text: it goes through the same element-only Markdown as comments. */}
       {round.summary ? <Markdown class="round-summary md" text={round.summary} /> : <p class="round-summary muted">No summary.</p>}
+      <Checks checks={round.checks} />
     </div>
   );
 }

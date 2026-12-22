@@ -38,7 +38,7 @@ export type AgentReviewStorage = {
   load(id: string): Promise<ReviewSession | undefined>;
   save(review: ReviewSession): Promise<void>;
   /** Every stored review that can be read; unreadable ones are left out. */
-  list(): Promise<ReviewSession[]>;
+  list: () => Promise<ReviewSession[]>;
   /** The same reviews, each reduced once per change of its file: reading them all again and again would be slow. */
   summaries<T>(project: (review: ReviewSession) => T): Promise<T[]>;
 };

@@ -1,10 +1,38 @@
 import { useMemo, useState } from 'preact/hooks';
 import type { Branches, Query, RepoInfo } from '../../../../application/review-model';
+import { reviewState, type ReviewListing } from '../../../../application/workspace';
+import { describeTarget } from '../../../../domain/agent-review';
+import { folderName } from '../view-model';
 import { Dropdown, type DropdownGroup } from './Dropdown';
 import { Icon } from './Icon';
 import { Modal } from './Modal';
 
+type RepoList = { repos: RepoInfo[]; onRemove: (id: string) => Promise<string | null> };
+
+/** The registered repositories, each removable: the only way to drop one whose folder is gone. */
+function RegisteredRepos({ repos, onRemove }: RepoList) {
+  const [error, setError] = useState<string | null>(null);
+  if (!repos.length) return null;
+  return (
+    <>
+      <h3 class="setting-group">Repositories</h3>
+      {error && <div class="banner" role="alert">{error}</div>}
+      <ul class="repo-list">
+        {repos.map((repo) => (
+          <li key={repo.id}>
+            <span class="repo-list-name">{repo.name}</span>
+            {repo.missing && <span class="badge warn">missing</span>}
+            <span class="repo-list-path" title={repo.path}>{repo.path}</span>
+            <button class="quiet" aria-label={`Remove ${repo.name}`} title="Take it off the list; the folder and its reviews stay" onClick={() => void onRemove(repo.id).then(setError)}>Remove</button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function AddRepoDialog(props: {
+  registered?: RepoList;
   onAdd: (path: string) => Promise<boolean>;
   onPick?: () => Promise<string | null>;
   onClose: () => void;
@@ -53,9 +81,13 @@ function AddRepoDialog(props: {
           </button>
         )}
       </form>
+      {props.registered && <RegisteredRepos {...props.registered} />}
     </Modal>
   );
 }
+
+/** Marks the menu entries that are agent reviews; a repository's ID never holds a colon. */
+const REVIEW = 'review:';
 
 /** The repository, branch and comparison controls of the top bar. */
 export function RepoPicker(props: {
@@ -66,34 +98,61 @@ export function RepoPicker(props: {
   onRepo: (id: string) => void;
   onAddRepo: (path: string) => Promise<boolean>;
   onPickRepo?: () => Promise<string | null>;
+  /** The agent reviews to switch to, and the one on screen. Without them the menu lists repositories only. */
+  reviews?: { list: ReviewListing[]; current: string | null; onOpen: (id: string) => void };
+  onRemoveRepo?: (id: string) => Promise<string | null>;
 }) {
-  const { repos, repoId } = props;
+  const { repos, repoId, reviews } = props;
+  const listed = reviews?.list;
+  const currentReview = reviews?.current ?? null;
   const [adding, setAdding] = useState(false);
   const repoGroups: DropdownGroup[] = useMemo(
-    () => [{ options: repos.map((r) => ({ value: r.id, label: r.name, hint: r.path })) }],
-    [repos],
+    () => {
+      const open = listed?.filter((review) => !review.closed || review.reviewId === currentReview) ?? [];
+      return [
+        ...(open.length ? [{
+          label: 'Agent reviews',
+          options: open.map((review) => ({
+            value: `${REVIEW}${review.reviewId}`,
+            label: folderName(review.repoPath),
+            hint: `${describeTarget(review.target, review.branch)}${review.openComments ? ` · ${review.openComments} to send` : ''}`,
+            badge: reviewState(review),
+          })),
+        }] : []),
+        {
+          ...(open.length ? { label: 'Repositories' } : {}),
+          options: repos.map((r) => ({ value: r.id, label: r.name, hint: r.path, ...(r.missing ? { badge: 'missing' } : {}) })),
+        },
+      ];
+    },
+    [repos, listed, currentReview],
   );
+  const pick = (value: string) => {
+    if (value.startsWith(REVIEW)) reviews!.onOpen(value.slice(REVIEW.length));
+    else props.onRepo(value);
+  };
   const currentRepo = repos.find((r) => r.id === repoId);
   return (
     <>
       <span class="repo-picker">
-        {props.hideRepo ? (
+        {props.hideRepo && !reviews ? (
           currentRepo && <span class="repo-name" title={currentRepo.path}>{currentRepo.name}</span>
         ) : (
           <Dropdown
             label="Repo"
-            value={repoId ?? ''}
+            value={currentReview ? `${REVIEW}${currentReview}` : repoId ?? ''}
             placeholder="Add repository…"
             groups={repoGroups}
-            searchable={repos.length > 5}
+            searchable={repos.length + (listed?.length ?? 0) > 5}
             searchPlaceholder="Filter repositories…"
-            onChange={props.onRepo}
-            footerAction={{ label: '+ Add repository…', onClick: () => setAdding(true) }}
+            onChange={pick}
+            footerAction={{ label: props.onRemoveRepo ? '+ Add or remove repositories…' : '+ Add repository…', onClick: () => setAdding(true) }}
           />
         )}
         {props.branch && <span class="branch" title="Current branch">{props.branch}</span>}
       </span>
-      {adding && <AddRepoDialog onAdd={props.onAddRepo} onPick={props.onPickRepo} onClose={() => setAdding(false)} />}
+      {adding && <AddRepoDialog onAdd={props.onAddRepo} onPick={props.onPickRepo} onClose={() => setAdding(false)}
+        {...(props.onRemoveRepo ? { registered: { repos, onRemove: props.onRemoveRepo } } : {})} />}
     </>
   );
 }

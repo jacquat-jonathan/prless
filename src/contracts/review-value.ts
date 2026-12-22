@@ -13,7 +13,7 @@ function isLineNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function isAnchor(value: unknown): value is Anchor {
+export function isAnchor(value: unknown): value is Anchor {
   if (!isRecord(value)) return false;
   const { path, side, startLine, endLine, code } = value;
   return isNonemptyString(path) && (side === 'old' || side === 'new')

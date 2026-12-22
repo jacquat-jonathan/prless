@@ -14,7 +14,8 @@ export type PromptOptions = {
   includeCode?: boolean;
 };
 
-const isSha = (ref: string) => /^(?:[\da-f]{40}|[\da-f]{64})$/.test(ref);
+/** Whether a ref is a full commit ID, as the page uses to show commits. */
+export const isSha = (ref: string) => /^(?:[\da-f]{40}|[\da-f]{64})$/.test(ref);
 /** A ref for people: a full commit ID is cut to ten characters. */
 export const shortRef = (ref: string) => (isSha(ref) ? ref.slice(0, 10) : ref);
 

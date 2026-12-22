@@ -106,7 +106,7 @@ export function createAgentRoutes({ key, requireKey, pageOpen, readImage, review
         const url = reviewerUrl(request.headers.host, repoId, reviewId, reviewerToken, key);
         return send(response, 201, { reviewId, url, agentToken, repoId, repoPath, target: joined.target, branch: joined.branch, notesWanted: joined.notesWanted, pageOpen: pageOpen() });
       }
-      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target|claim|notes)|\/rounds\/([^/]+))?$/.exec(path);
+      const match = /^\/api\/agent\/reviews\/([^/]+)(?:\/(send|wait|submit|close|agent-close|status|reviewer-link|target|claim|notes|dismiss-notes)|\/rounds\/([^/]+))?$/.exec(path);
       if (!match) throw new AgentReviewError('missing', 'Unknown agent route');
       const [, id, action, batchId] = match;
       if (method === 'POST' && action === 'claim') {
@@ -133,6 +133,11 @@ export function createAgentRoutes({ key, requireKey, pageOpen, readImage, review
       if (action === 'notes') {
         const { notes } = object(await readBody(request));
         return send(response, 200, await reviews.addNotes(id, bearer, parseNotes(notes)));
+      }
+      if (action === 'dismiss-notes') {
+        const { ids } = object(await readBody(request));
+        await reviews.dismissNotes(id, bearer, stringList(ids));
+        return send(response, 200, { ok: true });
       }
       if (action === 'send') {
         const { ids } = object(await readBody(request));
@@ -174,11 +179,6 @@ export function createAgentRoutes({ key, requireKey, pageOpen, readImage, review
       if (method === 'GET' && rest === 'image') {
         const { path, side } = imageOf(new URL(request.url!, 'http://localhost').searchParams);
         return send(response, 200, await readImage(repoId, (await reviews.inspect(id, bearer)).target, path, side));
-      }
-      if (method === 'POST' && rest === 'notes/dismiss') {
-        const { ids } = object(await readBody(request));
-        await reviews.dismissNotes(id, bearer, stringList(ids));
-        return send(response, 200, { ok: true });
       }
       // The review's target decides the range; the page's mode, base or head in the URL are ignored.
       if (method === 'GET' && rest === 'diff') return send(response, 200, await reviews.snapshot(id, bearer));

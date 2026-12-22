@@ -18,7 +18,8 @@ function inline(text: string): ComponentChildren[] {
   return out;
 }
 
-const FENCE = /^\s*```/;
+/** The backticks that open a code block, and the word after them; as many or more close it. */
+const FENCE = /^\s*(`{3,})[ \t]*([^\s`]*)[^`]*$/;
 const BULLET = /^\s*[-*]\s+/;
 const NUMBER = /^\s*\d+[.)]\s+/;
 // `# Title`, with a space after one to six hashes; closing hashes are dropped.
@@ -29,6 +30,7 @@ const startsBlock = (line: string) => FENCE.test(line) || BULLET.test(line) || N
 
 type Block =
   | { kind: 'code'; text: string }
+  | { kind: 'suggestion'; text: string }
   | { kind: 'p'; text: string }
   | { kind: 'ul'; items: string[] }
   | { kind: 'ol'; items: string[] }
@@ -49,9 +51,11 @@ export function parseBlocks(text: string): Block[] {
     const line = lines[i];
     if (FENCE.test(line)) {
       i++;
-      const code = takeWhile((l) => !FENCE.test(l));
+      const [, ticks, info] = FENCE.exec(line)!;
+      const closing = new RegExp(`^\\s*\`{${ticks.length},}\\s*$`);
+      const code = takeWhile((l) => !closing.test(l));
       i++; // the closing fence, if any
-      blocks.push({ kind: 'code', text: code.join('\n') });
+      blocks.push({ kind: info === 'suggestion' ? 'suggestion' : 'code', text: code.join('\n') });
     } else if (HEADING.test(line)) {
       const [, hashes, heading] = HEADING.exec(line)!;
       i++;
@@ -76,9 +80,23 @@ export function parseBlocks(text: string): Block[] {
 /** A heading in a comment sits below the page's own headings: `#` is an h4, `##` an h5, deeper ones an h6. */
 const HEADING_TAGS = ['h4', 'h5', 'h6'] as const;
 
-function render(blocks: Block[]): ComponentChildren[] {
+/** The change a comment asks for: the commented lines as removed, when known, and what they should become. */
+function SuggestedChange({ text, original }: { text: string; original?: string[] }) {
+  const rows = (lines: string[], kind: 'del' | 'add') => lines.map((line, i) => (
+    <div key={`${kind}${i}`} class={`suggested-${kind}`}><span aria-hidden="true">{kind === 'del' ? '−' : '+'} </span>{line.replace(/\r$/, '') || ' '}</div>
+  ));
+  return (
+    <div class="suggestion" role="group" aria-label="Suggested change">
+      <div class="suggestion-head">Suggested change</div>
+      <pre>{rows(original ?? [], 'del')}{rows(text ? text.split('\n') : [], 'add')}</pre>
+    </div>
+  );
+}
+
+function render(blocks: Block[], original?: string[]): ComponentChildren[] {
   return blocks.map((b, i) => {
     if (b.kind === 'code') return <pre key={i}><code>{b.text}</code></pre>;
+    if (b.kind === 'suggestion') return <SuggestedChange key={i} text={b.text} original={original} />;
     if (b.kind === 'p') return <p key={i}>{inline(b.text)}</p>;
     if (b.kind === 'heading') {
       const Tag = HEADING_TAGS[Math.min(b.level, HEADING_TAGS.length) - 1];
@@ -91,7 +109,7 @@ function render(blocks: Block[]): ComponentChildren[] {
 }
 
 /** A comment's text with basic Markdown: paragraphs, headings, quotes, lists, fenced code and inline styles.
- *  Everything is rendered as elements and text, never as HTML, so a comment cannot inject markup. */
-export function Markdown({ text, class: className = 'md' }: { text: string; class?: string }) {
-  return <div class={className}>{render(parseBlocks(text))}</div>;
+ *  `original` is the code a suggested change replaces. Everything is rendered as elements and text, never as HTML, so a comment cannot inject markup. */
+export function Markdown({ text, class: className = 'md', original }: { text: string; class?: string; original?: string[] }) {
+  return <div class={className}>{render(parseBlocks(text), original)}</div>;
 }

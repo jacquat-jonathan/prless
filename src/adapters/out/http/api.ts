@@ -1,9 +1,11 @@
 import type { CommentStatusAction } from '../../../domain/comment';
-import type { CommentStatus } from '../../../domain/types';
+import type { CommentLabel, CommentStatus } from '../../../domain/types';
+import type { WorkspaceClient } from '../../../application/workspace';
+import { isExport, isHistory, isOpenedReview, isPreferences, isWorkspace } from '../../../contracts/http/workspace-value';
 import type { NewComment, Query } from '../../../contracts/http/review-contract';
 import { isComment } from '../../../contracts/review-value';
 import { isAgentInvitation } from '../../../contracts/http/agent-value';
-import { decodeHttpError, isAck, isBranches, isDiff, isEdited, isFileLines, isPickedRepo, isRegistered, isRepos } from '../../../contracts/http/review-response';
+import { decodeHttpError, isAck, isBranches, isChangesSince, isCommits, isDiff, isEdited, isFileLines, isImage, isLookedAt, isPickedRepo, isRegistered, isRepos } from '../../../contracts/http/review-response';
 export type { Branches, DiffResponse, NewComment, Query, RepoInfo } from '../../../contracts/http/review-contract';
 
 /** The server's key, given to the page in its link; kept in memory here and added to every request. */
@@ -45,15 +47,33 @@ export const api = {
   fileLines: (id: string, path: string, ref?: string) =>
     call(`${r(id)}/file?path=${encodeURIComponent(path)}${ref ? `&ref=${encodeURIComponent(ref)}` : ''}`, isFileLines),
   addComment: (id: string, q: Query, c: NewComment) => call(`${r(id)}/comments${qs(q)}`, isComment, json('POST', c)),
-  editComment: (id: string, q: Query, cid: string, text: string) =>
-    call(`${r(id)}/comments/${cid}${qs(q)}`, isEdited, json('PATCH', { text })),
+  editComment: (id: string, q: Query, cid: string, text: string, label?: CommentLabel | null) =>
+    call(`${r(id)}/comments/${cid}${qs(q)}`, isEdited, json('PATCH', { text, label })),
   deleteComment: (id: string, q: Query, cid: string) =>
     call(`${r(id)}/comments/${cid}${qs(q)}`, isAck, { method: 'DELETE' }),
   changeCommentStatus: (id: string, q: Query, ids: string[], action: CommentStatusAction) =>
     call(`${r(id)}/comments/status${qs(q)}`, isAck, json('POST', { ids, status: statusByAction[action] })),
   setViewed: (id: string, q: Query, path: string, hash: string | null) =>
     call(`${r(id)}/viewed${qs(q)}`, isAck, json('POST', { path, hash })),
+  commits: (id: string, q: Query) => call(`${r(id)}/commits${qs(q)}`, isCommits),
+  image: (id: string, q: Query, path: string, side: 'old' | 'new') =>
+    call(`${r(id)}/image${qs(q)}&${new URLSearchParams({ path, side })}`, isImage),
+  markLookedAt: (id: string, q: Query) => call(`${r(id)}/looked-at${qs(q)}`, isLookedAt, json('POST', {})),
+  changesSince: (id: string, q: Query) => call(`${r(id)}/since${qs(q)}`, isChangesSince),
   inviteAgent: (id: string, q: Query) => call(`${r(id)}/agent-review${qs(q)}`, isAgentInvitation, json('POST', {})),
+};
+
+/** What the page asks beyond the review it shows. */
+export const workspaceApi: WorkspaceClient = {
+  workspace: (page) => call(`/api/workspace${page ? `?${new URLSearchParams({ page })}` : ''}`, isWorkspace),
+  // Sent while the page closes, when an ordinary request would be dropped.
+  leave: (page) => call('/api/workspace/leave', isAck, { ...json('POST', { page }), keepalive: true }),
+  openReview: (id) => call(`/api/workspace/reviews/${encodeURIComponent(id)}/open`, isOpenedReview, json('POST', {})),
+  removeRepo: (id) => call(r(id), isAck, { method: 'DELETE' }),
+  history: (search) => call(`/api/history?${new URLSearchParams({ search })}`, isHistory),
+  exportReview: (kind, id) => call(`/api/history/${kind}/${encodeURIComponent(id)}`, isExport),
+  preferences: () => call('/api/preferences', isPreferences),
+  savePreferences: (preferences) => call('/api/preferences', isPreferences, json('PUT', preferences)),
 };
 
 /** Calls onChange whenever the server reports that the repo changed. Returns an unsubscribe function. */

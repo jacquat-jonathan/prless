@@ -82,7 +82,7 @@ it('exchanges two rounds with the real CLI and preserves the daemon through inte
     expect(otherReview.reviewId).not.toBe(joined.reviewId);
     expect(joined).toEqual({
       kind: 'joined', reviewId: expect.any(String), reused: false, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
-      target: { mode: 'uncommitted' }, targetMismatch: false,
+      target: { mode: 'uncommitted' }, targetMismatch: false, notesWanted: false,
     });
     const { reviewId } = joined as { reviewId: string };
     const url = new URL(result.stderr.match(/https?:\/\/\S+/)?.[0] ?? '');
@@ -189,7 +189,7 @@ it('joins, reuses, lists and reopens a review with one JSON result on stdout and
     const again = await run('join');
     expect(JSON.parse(again.stdout)).toEqual({
       kind: 'joined', reviewId, reused: true, invited: false, activeBatchId: null, browser: { status: 'skipped', reason: 'disabled' },
-      target: { mode: 'uncommitted' }, targetMismatch: false,
+      target: { mode: 'uncommitted' }, targetMismatch: false, notesWanted: false,
     });
     const url = again.stderr.match(/https?:\/\/\S+/)?.[0] ?? '';
     expect(again.stderr).toContain(`Review ${reviewId} (reused): `);

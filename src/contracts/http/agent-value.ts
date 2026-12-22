@@ -32,7 +32,7 @@ export function decodeTarget(value: unknown): CompareTarget | undefined {
 }
 
 /** A target as the server reports it: a known mode, a base exactly in branch mode, nonempty refs. */
-function isTarget(value: unknown): value is CompareTarget {
+export function isTarget(value: unknown): value is CompareTarget {
   const target = decodeTarget(value);
   if (!target || (target.mode !== 'uncommitted' && target.mode !== 'branch')) return false;
   const { base, head } = target;
@@ -166,13 +166,18 @@ export function isAgentReviewerLink(value: unknown): value is AgentReviewerLink 
     && typeof value.pageOpen === 'boolean';
 }
 
-export function isAgentStatus(value: unknown): value is AgentStatus {
-  return isRecord(value) && isAgentId(value.reviewId) && isNonemptyString(value.repoId)
+/** What every description of a review holds, for the agent and for the page's list. */
+export function isAgentSummary(value: Record<string, unknown>): boolean {
+  return isAgentId(value.reviewId) && isNonemptyString(value.repoId)
     && isNonemptyString(value.repoPath) && isNonemptyString(value.branch)
     && isTime(value.createdAt) && isTime(value.updatedAt) && typeof value.closed === 'boolean'
     && (value.activeBatchId === null || isAgentId(value.activeBatchId)) && typeof value.batchDelivered === 'boolean'
-    && isCount(value.rounds) && isCount(value.openComments) && typeof value.reviewerConnected === 'boolean' && typeof value.notesWanted === 'boolean'
-    && isTarget(value.target);
+    && isCount(value.rounds) && isCount(value.openComments) && isTarget(value.target);
+}
+
+export function isAgentStatus(value: unknown): value is AgentStatus {
+  return isRecord(value) && isAgentSummary(value)
+    && typeof value.reviewerConnected === 'boolean' && typeof value.notesWanted === 'boolean';
 }
 
 function isThread(value: unknown): boolean {

@@ -2,6 +2,10 @@ import type { ComponentChildren } from 'preact';
 import { DEFAULT_SETTINGS, FONT_SIZES, TAB_SIZES, type Settings } from '../settings';
 import { Modal } from './Modal';
 import type { NotificationState } from '../notifier';
+import { EDITORS, isEditorTemplate, type EditorChoice } from '../editor';
+
+/** A choice kept by the server, for agents to be told; undefined until it is read. */
+export type AgentNotesSetting = { on: boolean | undefined; change: (on: boolean) => void };
 
 /** Desktop notification permission as the dialog shows it, and the way to ask for it. */
 export type NotificationsSetting = { state: NotificationState; request: () => void };
@@ -48,6 +52,9 @@ export function SettingsDialog(props: {
   onClose: () => void;
   /** Given in an agent review, where the agent's answers can be announced. */
   notifications?: NotificationsSetting;
+  agentNotes?: AgentNotesSetting;
+  /** Whether this page can show new agent reviews itself. */
+  workspace?: boolean;
 }) {
   const { settings: s, onChange } = props;
   return (
@@ -78,6 +85,9 @@ export function SettingsDialog(props: {
       <Row label="Wrap long lines" hint="Split view always wraps.">
         <Toggle label="Wrap long lines" checked={s.wrap} onChange={(wrap) => onChange({ wrap })} />
       </Row>
+      <Row label="Ignore whitespace" hint="Lines that changed in whitespace only show as unchanged.">
+        <Toggle label="Ignore whitespace" checked={s.ignoreWhitespace} onChange={(ignoreWhitespace) => onChange({ ignoreWhitespace })} />
+      </Row>
       <Row label="Syntax highlighting">
         <Toggle label="Syntax highlighting" checked={s.highlight} onChange={(highlight) => onChange({ highlight })} />
       </Row>
@@ -86,6 +96,20 @@ export function SettingsDialog(props: {
           {TAB_SIZES.map((n) => <option key={n} value={n}>{n} spaces</option>)}
         </select>
       </Row>
+      <Row label="Open files in" hint="Adds links from files and comments to your editor.">
+        <select aria-label="Open files in" value={s.editor} onChange={(e) => onChange({ editor: (e.target as HTMLSelectElement).value as EditorChoice })}>
+          {EDITORS.map(([choice, name]) => <option key={choice} value={choice}>{name}</option>)}
+        </select>
+      </Row>
+      {s.editor === 'custom' && (
+        <div class="setting stacked">
+          <label class="setting-label" for="editor-template">Editor link</label>
+          <input id="editor-template" placeholder="myeditor://open?file={path}&line={line}" value={s.editorTemplate}
+            aria-invalid={!!s.editorTemplate && !isEditorTemplate(s.editorTemplate.trim())}
+            onInput={(e) => onChange({ editorTemplate: (e.target as HTMLInputElement).value })} />
+          <div class="setting-hint">Your editor's own link, with {'{path}'} and {'{line}'}. Web and script links are not used.</div>
+        </div>
+      )}
       <h3 class="setting-group">Prompt</h3>
       <div class="setting stacked">
         <label class="setting-label" for="prompt-before">Text before the prompt</label>
@@ -107,6 +131,17 @@ export function SettingsDialog(props: {
       <Row label="Confirm before sending to agent" hint="Off sends all open comments immediately without the modal.">
         <Toggle label="Confirm before sending to agent" checked={s.confirmSendToAgent} onChange={(confirmSendToAgent) => onChange({ confirmSendToAgent })} />
       </Row>
+      {props.agentNotes && (
+        <Row label="Ask agents to annotate their changes" hint="Before you review, the agent points out the places that deserve a closer look. Applies to reviews that start from now on.">
+          <input type="checkbox" aria-label="Ask agents to annotate their changes" checked={!!props.agentNotes.on} disabled={props.agentNotes.on === undefined}
+            onChange={(e) => props.agentNotes!.change((e.target as HTMLInputElement).checked)} />
+        </Row>
+      )}
+      {props.workspace && (
+        <Row label="Show new agent reviews in this tab" hint="Off opens a tab for each review an agent starts.">
+          <Toggle label="Show new agent reviews in this tab" checked={s.openInThisTab} onChange={(openInThisTab) => onChange({ openInThisTab })} />
+        </Row>
+      )}
       {props.notifications && (
         <Row label="Tell me when the agent answers" hint="While the page is in the background: a mark in the tab title, and a desktop notification once allowed. The page always shows a notice.">
           <div class="setting-notify">

@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import type { FileDiff, Line } from '../../../../domain/types';
-import { highlightLine } from '../highlight';
+import { highlightHunk, highlightLine } from '../highlight';
+import { AgentNotes } from './AgentNotes';
 import { markRanges, wordHighlights, type Range } from '../wordDiff';
 import { pairLines } from '../pairLines';
 import { describeDraft, inDraftRange } from '../../../../application/draft';
@@ -13,7 +14,7 @@ import { LineAction, LineNumber } from './LineAction';
 import { useHiddenLines } from './HiddenLines';
 import type { ViewedProps } from './DiffView';
 
-function Half({ file, line, side, words }: { file: FileDiff; line?: Line; side: Side; words: Map<Line, Range[]> }) {
+function Half({ file, line, side, words, code }: { file: FileDiff; line?: Line; side: Side; words: Map<Line, Range[]>; code: Map<Line, string> }) {
   const ctx = useReview();
   if (!line) return <div class="half empty-half" />;
   const no = side === 'old' ? line.oldNo : line.newNo;
@@ -22,7 +23,7 @@ function Half({ file, line, side, words }: { file: FileDiff; line?: Line; side: 
       {no !== undefined && <LineAction file={file} side={side} no={no} />}
       <LineNumber file={file} side={side} no={no} />
       <span class="sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}</span>
-      <code class="code" dangerouslySetInnerHTML={{ __html: markRanges(highlightLine(file.path, line.text.replace(/\r$/, '')), words.get(line) ?? []) || ' ' }} />
+      <code class="code" dangerouslySetInnerHTML={{ __html: markRanges(code.get(line) ?? '', words.get(line) ?? []) || ' ' }} />
     </div>
   );
 }
@@ -54,6 +55,7 @@ function SplitTable({ file, placement }: { file: FileDiff; placement: Placement 
     <div class="diff split">
       {file.hunks.map((h, i) => {
         const words = wordHighlights(h);
+        const code = highlightHunk(file.path, h);
         return (
         <div key={i}>
           {hidden(i, rows)}
@@ -68,13 +70,14 @@ function SplitTable({ file, placement }: { file: FileDiff; placement: Placement 
             return (
               <Fragment key={j}>
                 <div class="split-row">
-                  <Half file={file} line={row.left} side="old" words={words} />
-                  <Half file={file} line={row.right} side="new" words={words} />
+                  <Half file={file} line={row.left} side="old" words={words} code={code} />
+                  <Half file={file} line={row.right} side="new" words={words} code={code} />
                 </div>
+                <AgentNotes file={file} oldNo={row.left?.oldNo} newNo={row.right?.newNo} />
                 {threads.length > 0 && <div class="row-extra"><CommentThread comments={threads} /></div>}
                 {draftHere && (
                   <div class="row-extra">
-                    <CommentBox heading={describeDraft(d!)} hint={RANGE_HINT} notice={d?.notice} initial={d?.text} onTextChange={ctx.setDraftText} onCancel={ctx.cancelDraft} onSubmit={(t) => ctx.submitDraft(t)} />
+                    <CommentBox heading={describeDraft(d!)} hint={RANGE_HINT} notice={d?.notice} initial={d?.text} onTextChange={ctx.setDraftText} onCancel={ctx.cancelDraft} code={d!.side === 'new' ? d!.code : undefined} onSubmit={(t, label) => (label ? ctx.submitDraft(t, label) : ctx.submitDraft(t))} />
                   </div>
                 )}
               </Fragment>
@@ -92,7 +95,7 @@ export function SplitFile({ file, index, viewedState }: { file: FileDiff; index:
   const ctx = useReview();
   const placement = placeComments(file, ctx.comments);
   return (
-    <FileFrame file={file} index={index} placement={placement} viewedState={viewedState}>
+    <FileFrame file={file} index={index} placement={placement} viewedState={viewedState} whitespaceOnly={file.hunks.length === 0 && file.status === 'modified'}>
       <SplitTable file={file} placement={placement} />
     </FileFrame>
   );

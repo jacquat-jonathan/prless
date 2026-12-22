@@ -135,7 +135,7 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
   const agentRoutes = createAgentRoutes({
     key,
     requireKey,
-    pageOpen: presence.anyOpen,
+    pageOpen: () => presence.anyOpen(),
     readImage: (id, target, path, side) => {
       const repo = registry.get(id);
       if (!repo) throw new HttpError(404, `Unknown repo "${id}"`, 'not_found');

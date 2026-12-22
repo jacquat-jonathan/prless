@@ -1,6 +1,6 @@
 import { render } from 'preact';
-import { App } from '../adapters/in/preact/App';
+import { Workspace } from '../adapters/in/preact/Workspace';
 import '../adapters/in/preact/theme.css';
-import { createBrowserSession } from './browser';
+import { createNavigator } from './navigator';
 
-render(<App session={createBrowserSession()} />, document.getElementById('app')!);
+render(<Workspace navigator={createNavigator()} />, document.getElementById('app')!);

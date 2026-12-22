@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { AgentReview } from '../../src/contracts/http/agent-contract';
 import { createSession, invitationCommand, invitationMessage, type SessionClient } from '../../src/application/session';
 
-const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn(), setTarget: vi.fn(), round: vi.fn() }));
+const api = vi.hoisted(() => ({ inspect: vi.fn(), send: vi.fn(), close: vi.fn(), dismissNotes: vi.fn(), setTarget: vi.fn(), round: vi.fn() }));
 import { createBrowserSession } from '../../src/bootstrap/browser';
 import { App } from '../../src/adapters/in/preact/App';
 
@@ -162,7 +162,7 @@ it('shows the rounds card with outcome badges once the agent answers', async () 
     replies: [{ id: 'reply', commentId: 'one', batchId: 'batch', revisionId: 'answer', text: 'Renamed', author: 'agent', outcome: 'fixed' }],
     rounds: [{
       batchId: 'batch', number: 1, sentRevisionId: 'sent', submittedRevisionId: 'answer', summary: 'Renamed the helper.',
-      sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 1, comparable: true,
+      sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 1, checks: [], comparable: true,
     }],
   });
   const rounds = await screen.findByRole('region', { name: 'Agent rounds' }, { timeout: 4000 });
@@ -210,7 +210,7 @@ it('shows no closure note while the review is open', async () => {
 
 const answeredRound = (comparable = true) => ({
   batchId: 'batch', number: 1, sentRevisionId: 'sent', submittedRevisionId: 'answer', summary: 'Changed **b**.',
-  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 1, comparable,
+  sentAt: '2026-01-01T10:00:00.000Z', answeredAt: '2026-01-01T10:05:00.000Z', replies: 1, checks: [], comparable,
 });
 const roundFile = { path: 'b.txt', hash: 'r', status: 'modified' as const, added: 1, removed: 1, collapsedByDefault: false, hunks: [] };
 

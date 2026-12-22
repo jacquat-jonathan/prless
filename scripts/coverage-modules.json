@@ -33,7 +33,11 @@
     "src/adapters/out/git/commits.ts",
     "src/adapters/out/git/image.ts",
     "src/adapters/out/git/checkpoints.ts",
-    "src/adapters/out/git/review-git.ts"
+    "src/adapters/out/git/review-git.ts",
+    "src/adapters/in/preact/whitespace.ts",
+    "src/adapters/in/preact/editor.ts",
+    "src/adapters/in/preact/components/ImageDiff.tsx",
+    "src/adapters/in/preact/components/AgentNotes.tsx"
   ],
   "application": [
     "src/application/review.ts",
@@ -85,7 +89,21 @@
     "src/adapters/in/preact/components/AnswerBanner.tsx",
     "src/adapters/in/preact/notifier.ts",
     "src/adapters/in/preact/components/InvitationPanel.tsx",
-    "src/adapters/in/preact/components/AgentStatus.tsx"
+    "src/adapters/in/preact/components/AgentStatus.tsx",
+    "src/application/session-state.ts",
+    "src/application/session-drafts.ts",
+    "src/application/session-rounds.ts",
+    "src/application/workspace.ts",
+    "src/adapters/in/preact/ReviewBody.tsx",
+    "src/adapters/in/preact/Workspace.tsx",
+    "src/adapters/in/preact/hub.ts",
+    "src/adapters/in/preact/useAttention.ts",
+    "src/adapters/in/preact/components/TopBar.tsx",
+    "src/adapters/in/preact/components/Dialogs.tsx",
+    "src/adapters/in/preact/components/WorkspaceNotices.tsx",
+    "src/adapters/in/preact/components/HistoryDialog.tsx",
+    "src/adapters/in/preact/components/CommitBar.tsx",
+    "src/bootstrap/navigator.ts"
   ],
   "agentReview": [
     "src/application/agent-review.ts",
@@ -120,7 +138,8 @@
   ],
   "httpContract": [
     "src/contracts/review-value.ts",
-    "src/contracts/http/review-response.ts"
+    "src/contracts/http/review-response.ts",
+    "src/contracts/http/workspace-value.ts"
   ],
   "sharedTypes": [
     "src/domain/types.ts",
