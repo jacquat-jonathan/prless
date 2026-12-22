@@ -143,7 +143,7 @@ export function TopBar(props: {
           </>
         )}
         <span class="spacer" />
-        {!agentMode && session.markLookedAt && data && !round && <LookedAt at={data.lookedAt ?? null} onMark={session.markLookedAt} onShow={() => void session.showRound(SINCE_VIEW)} />}
+        {!agentMode && session.markLookedAt && data && !round && !commits.range && <LookedAt at={data.lookedAt ?? null} onMark={session.markLookedAt} onShow={() => void session.showRound(SINCE_VIEW)} />}
         {agent && <RoundPicker rounds={agent.rounds} current={round?.batchId ?? null} onPick={(batchId) => void session.showRound(batchId)} />}
         <div class="seg" role="group" aria-label="Layout">
           <button class={layout === 'unified' ? 'on' : ''} onClick={() => updateSettings({ layout: 'unified' })}>

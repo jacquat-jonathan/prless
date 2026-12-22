@@ -17,6 +17,17 @@ All notable changes to `prless` will be documented in this file.
 - A notice when the agent answers: in the page, in the tab title while the tab is in the background, and as a desktop notification once allowed; the "Tell me when the agent answers" setting turns the title mark and notification off.
 - `GET /api/agent/reviews/<id>/rounds/<batch>` serves a round's changes to the reviewer page.
 - Invite an agent into a classic review: **Invite agent** starts an agent review of the same range with the unresolved comments and viewed files; the agent joins with `prless --agent join --invite <invitation>` or `start_review({ invite })`.
+- One tab for every repository and agent review: a menu to switch between them, notices for new reviews and answers elsewhere, and unsent text that survives switching. Agents no longer open a tab while a page is open; a setting restores that.
+- Suggested changes, which the agent gets as an exact replacement, and the comment labels `blocking`, `nit` and `question`.
+- Review by commit: one commit or a range of a branch, with next and previous.
+- "Mark as looked at" and "New since" in classic reviews.
+- Review history: search, reopen, and export as Markdown or JSON.
+- Notes by the agent on its own changes, off by default (`add_notes`, `prless --agent note`).
+- Checks the agent ran, shown with its round (`checks` in a submission).
+- Ignoring whitespace changes, image comparison, highlighting of comments and strings over several lines, and about twenty more languages.
+- Links that open files and lines in your editor.
+- `prless clean` lists finished reviews older than 30 days (`--days`); `--yes` deletes them with their snapshots.
+- Removing a repository from the list in the page, also one whose folder is gone.
 - `POST /api/repos/<repo>/agent-review` and `POST /api/agent/reviews/<id>/claim`.
 
 ### Changed
@@ -24,9 +35,14 @@ All notable changes to `prless` will be documented in this file.
 - A reviewer tab without a valid token says how to get a fresh link.
 - Closing a review from the page asks for a verdict.
 - Batches and answers also record a snapshot of the reviewed code under the data directory (`agent-snapshots/`), written without touching the repository; rounds recorded earlier cannot be shown.
-- Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 3. Run `prless stop` after upgrading so the old agent server is replaced.
+- Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 4. Run `prless stop` after upgrading so the old agent server is replaced.
+- Node 22.22 or later is required.
+- The server answers only requests with its private key, which the page gets in its link; stored files are readable by you alone, and pages are served with strict security headers.
 
 ### Fixed
+- Works from a global install on Windows, and with Git configurations that change how diffs are printed.
+- Reviews in Git worktrees refresh, many untracked files load fast, and `prless stop` stops only a prless server.
+- The path of a changed file whose name holds ` b/` was cut short.
 - The top bar no longer overlaps or clips its buttons in a narrow window: **Invite agent** is a bordered button that shrinks to its icon, and **Notify me** moves to Settings below 800 px.
 - The agent's state is shown in words beside its dot (connected, not waiting, not joined, the closing verdict), and red is kept for a review that could not be loaded.
 - Agent summaries, notes and comments render Markdown headings and quotes, and their long words wrap instead of running off the page; the invitation wraps at spaces.
