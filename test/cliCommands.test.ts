@@ -79,7 +79,7 @@ describe('runDoctor', () => {
     appendLog(dir, 'ERROR', 'failed', () => '2026-01-01T00:00:00.000Z');
     const lines: string[] = [];
     const code = await runDoctor(
-      { dataDir: dir, homeDir: home, nodeVersion: '18.0.0', gitVersion: () => { throw new Error('no git'); }, checkServer: async () => false },
+      { dataDir: dir, homeDir: home, nodeVersion: '22.21.0', gitVersion: () => { throw new Error('no git'); }, checkServer: async () => false },
       (l) => lines.push(l),
     );
     expect(code).toBe(1);
@@ -140,11 +140,19 @@ describe('runDoctor', () => {
     expect(await runStatus(dir, async () => true, (l) => st.push(l))).toBe(0);
     expect(await runStatus(dir, async () => false, (l) => st.push(l))).toBe(1);
     const kill = vi.fn();
-    expect(runStop(dir, kill, (l) => st.push(l))).toBe(0);
-    expect(kill).toHaveBeenCalledWith(456, 'SIGTERM');
+    const log = (l: string) => { st.push(l); };
+    // Nothing answers as pid 456: the process that has that ID now is not prless and is left alone.
+    expect(await runStop(dir, { killPid: kill, checkServer: async () => false, log })).toBe(0);
+    expect(kill).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, 'server.json'))).toBe(false);
+    writeFileSync(join(dir, 'server.json'), JSON.stringify({ port: 51000, pid: 456 }));
+    expect(await runStop(dir, { killPid: () => { throw new Error('EPERM'); }, checkServer: async () => true, log })).toBe(1);
+    expect(existsSync(join(dir, 'server.json'))).toBe(true);
+    expect(await runStop(dir, { killPid: kill, checkServer: async () => true, log })).toBe(0);
+    expect(kill).toHaveBeenCalledExactlyOnceWith(456, 'SIGTERM');
     writeFileSync(join(dir, 'server.json'), '{bad');
     expect(await runStatus(dir, async () => true, (l) => st.push(l))).toBe(1);
-    expect(runStop(dir, () => { throw new Error('gone'); }, (l) => st.push(l))).toBe(0);
+    expect(await runStop(dir, { killPid: () => { throw new Error('gone'); }, log })).toBe(0);
 
     expect(defaultDataDir('darwin', {}, '/h')).toBe('/h/Library/Application Support/prless');
     expect(defaultDataDir('win32', { LOCALAPPDATA: 'C:/Local' }, '/h')).toBe('C:/Local/prless');

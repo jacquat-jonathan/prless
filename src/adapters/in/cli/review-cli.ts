@@ -56,7 +56,8 @@ export function createCli(review: ReviewOperation, agentCommand: () => Command, 
         const code = await runStatus(extras.dataDir());
         if (code !== 0) cliProcess.exit(code);
       } else if (first === 'stop' && remaining.length === 0 && extras.dataDir) {
-        runStop(extras.dataDir());
+        const code = await runStop(extras.dataDir());
+        if (code !== 0) cliProcess.exit(code);
       } else if (first === 'logs' && remaining.length === 0 && extras.dataDir) {
         runLogs(extras.dataDir());
       } else {

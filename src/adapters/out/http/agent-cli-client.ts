@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -9,25 +9,20 @@ import {
   isAgentClaim, isAgentClosure, isAgentId, isAgentJoin, isAgentReviewerLink, isAgentStatus, isAgentSubmission, isAgentToken, isAgentWait, parseInvitation,
 } from '../../../contracts/http/agent-value';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
+import { PROTOCOL, readServerInfo, serverHealth } from '../local/server-info';
+import { takeStartLock } from '../local/start-lock';
 import { writePrivateFile } from '../filesystem/agent-store';
 import type { BrowserOpen, OpenBrowser } from '../os/browser-opener';
 
 /** What the agent keeps for a review. Bindings written before repoPath was recorded only hold the first two. */
 type Binding = { reviewId: string; agentToken: string; repoId?: string; repoPath?: string; createdAt?: string };
-type ServerInfo = { port: number; pid: number };
 
 async function findServer(dataDir: string): Promise<string | undefined> {
-  try {
-    const info = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as ServerInfo;
-    if (!Number.isInteger(info.port) || info.port < 1 || info.port > 65535 || !Number.isInteger(info.pid)) return;
-    const origin = `http://127.0.0.1:${info.port}`;
-    const response = await fetch(`${origin}/api/agent/health`, { signal: AbortSignal.timeout(750) });
-    if (!response.ok) return;
-    const health = await response.json() as { protocol?: number; pid?: number };
-    if (health.protocol === 3 && health.pid === info.pid) return origin;
-  } catch {
-    // A stale record or an unready server can be replaced.
-  }
+  const info = readServerInfo(dataDir);
+  if (!info || info === 'corrupt') return;
+  // A stale record, a server of another version or an unready one is replaced.
+  const health = await serverHealth(info.port);
+  if (health?.protocol === PROTOCOL && health.pid === info.pid) return `http://127.0.0.1:${info.port}`;
 }
 
 export function daemonSpawnArgs(moduleUrl: string, dataDir: string): { daemon: string; args: string[] } {
@@ -44,12 +39,9 @@ async function ensureServer(dataDir: string): Promise<string> {
   if (ready) return ready;
 
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  const lockPath = join(dataDir, 'agent-start.lock');
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    const lock = await open(lockPath, 'wx', 0o600).catch(error => {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    });
+    const lock = await takeStartLock(dataDir);
     if (!lock) {
       const found = await findServer(dataDir);
       if (found) return found;
@@ -80,8 +72,7 @@ async function ensureServer(dataDir: string): Promise<string> {
         await log.close();
       }
     } finally {
-      await lock.close();
-      await rm(lockPath, { force: true });
+      await lock.release();
     }
   }
   throw new Error('Timed out starting the local Reviewer agent server');

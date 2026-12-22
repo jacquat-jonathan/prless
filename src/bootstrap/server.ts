@@ -7,7 +7,7 @@ import { createRegistry } from '../adapters/out/filesystem/registry';
 import { createStore } from '../adapters/out/filesystem/store';
 import { watchRepo } from '../adapters/out/filesystem/watch';
 import { appendLog } from '../adapters/out/filesystem/logger';
-import { assertGitRepo, captureDiff, checkoutRoot, currentBranch, reviewGit } from '../adapters/out/git/git';
+import { captureDiff, checkoutRoot, currentBranch, locateRepo, reviewGit } from '../adapters/out/git/git';
 import { createAgentReviews } from '../application/agent-review';
 import { reanchor } from '../domain/anchor';
 import { createAgentReviewStorage } from '../adapters/out/filesystem/agent-store';
@@ -27,7 +27,9 @@ export function createApp(opts: {
   const reviews = createReviewUseCases(reviewGit, opts.storage ?? createStore(opts.dataDir), () => ({
     id: randomUUID(), createdAt: new Date().toISOString(),
   }));
-  const registry = createRegistry(opts.dataDir, assertGitRepo);
+  const registry = createRegistry(opts.dataDir, locateRepo, (kept) => {
+    appendLog(opts.dataDir, 'WARN', `the repository list could not be read; it was kept as ${kept} and a new one started`);
+  });
   const subscriptions = createSubscriptions(
     opts.startWatch ?? ((path, notify) => watchRepo(path, notify, 300, (error) => {
       appendLog(opts.dataDir, 'ERROR', `watcher: ${error instanceof Error ? error.message : String(error)}`);

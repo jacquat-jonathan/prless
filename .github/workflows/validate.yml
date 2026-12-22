@@ -3,7 +3,8 @@ name: Validate
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'claude/clever-curie-bbc3f4']
+  workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,14 +30,8 @@ jobs:
         run: npm ci
       - name: Typecheck, lint, build and coverage
         run: npm run typecheck && npm run lint && npm run lint:fixtures && npm run build && npm run test:coverage
-      - name: Smoke-test npm tarball
-        run: |
-          TARBALL=$(npm pack --silent)
-          TMP=$(mktemp -d)
-          npm install --prefix "$TMP" --no-save "./$TARBALL"
-          "$TMP/node_modules/.bin/prless" --version
-          "$TMP/node_modules/.bin/prless" --help > /dev/null
-          rm -rf "$TMP" "./$TARBALL"
+      - name: Audit the dependencies users install
+        run: npm audit --omit=dev
       - name: Publish module coverage in the run summary
         if: ${{ !cancelled() }}
         run: |
@@ -53,10 +48,39 @@ jobs:
             vitest-report/
           if-no-files-found: ignore
 
+  platforms:
+    name: Install and run on ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # 22.22.0 is the oldest version "engines" allows.
+        node: ['22.22.0', '24']
+        include:
+          - { os: ubuntu-24.04, node: '24', unit: true }
+          - { os: macos-latest, node: '24', unit: true }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install the packed tarball and review a repository with it
+        run: node scripts/smoke.mjs
+      - name: Unit tests
+        if: ${{ matrix.unit }}
+        run: npm test
+
   mutations:
     name: Mutation testing
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -90,7 +114,7 @@ jobs:
       - run: npm ci
       - name: Cache Playwright Chromium
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -115,6 +139,13 @@ jobs:
   validate:
     name: prless validation
     runs-on: ubuntu-24.04
-    needs: [checks, mutations, e2e]
+    needs: [checks, platforms, mutations, e2e]
+    # A skipped job counts as passed for a required check, so this one always runs and looks at the results itself.
+    if: ${{ always() }}
     steps:
-      - run: echo "All validation checks passed."
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done

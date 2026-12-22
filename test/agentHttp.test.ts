@@ -619,7 +619,8 @@ it('invites into a branch review with the classic range, anchored in the branch 
     await server.repo.write('a.txt', 'changed\n');
     await server.repo.git('commit', '-q', '-am', 'feature');
     const subId = await server.app.registerRepo(join(server.repo.dir, 'sub'));
-    expect(subId).not.toBe(server.repoId);
+    // A folder is reviewed as the checkout that holds it.
+    expect(subId).toBe(server.repoId);
     const classic = `/api/repos/${subId}/`;
     const line = await server.request(`${classic}comments?mode=branch&base=main`, 200, { scope: 'line', text: 'On the branch', anchor: anchorA });
     const invited = await server.request(`${classic}agent-review?mode=branch&base=main`, 201, {});

@@ -11,7 +11,7 @@
   "bugs": "https://github.com/jacquat-jonathan/prless/issues",
   "keywords": ["git", "diff", "code-review", "pr", "mcp", "ai", "agent"],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.22"
   },
   "files": [
     "bin",
@@ -36,6 +36,7 @@
     "validate": "npm run typecheck && npm run lint && npm run lint:fixtures && npm run build && npm run test:coverage && npm run test:mutations && npm run test:e2e",
     "test:e2e": "playwright test",
     "test:mutations": "stryker run",
+    "smoke": "node scripts/smoke.mjs",
     "screenshots": "node scripts/screenshots.mjs"
   },
   "devDependencies": {

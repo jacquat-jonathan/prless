@@ -5,6 +5,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultDataDir, review, runCli } from '../src/bootstrap/cli';
+import { PROTOCOL } from '../src/adapters/out/local/server-info';
 import { createApp } from '../src/bootstrap/server';
 import { assertGitRepo } from '../src/adapters/out/git/git';
 import { createLocalReview } from '../src/adapters/out/local/review-runtime';
@@ -216,7 +217,7 @@ describe('the CLI entry point', () => {
         response.statusCode = status;
         response.end(JSON.stringify(body));
       } else {
-        response.end('[]');
+        response.end(JSON.stringify({ protocol: PROTOCOL, pid: process.pid }));
       }
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

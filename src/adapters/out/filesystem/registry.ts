@@ -1,12 +1,40 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { RepoInfo, RepositoryRegistry } from '../../../application/review-model';
 import { isNonemptyString, isRecord } from '../../../contracts/review-value';
 
-export function createRegistry(dataDir: string, assertRepo: (path: string) => Promise<void>): RepositoryRegistry {
-  const file = join(dataDir, 'registry.json');
+/** Keeps a registry that cannot be read under another name and starts an empty one: it only lists paths, which
+ *  come back as repositories are opened again. */
+function setAside(file: string, onCorrupt?: (kept: string) => void) {
+  const kept = `${file}.corrupt-${Date.now()}`;
+  renameSync(file, kept);
+  onCorrupt?.(kept);
+}
+
+function decodeRegistry(saved: string): Map<string, RepoInfo> | undefined {
   const repos = new Map<string, RepoInfo>();
+  let entries: unknown;
+  try {
+    entries = JSON.parse(saved);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(entries)) return undefined;
+  for (const entry of entries as unknown[]) {
+    if (!isRecord(entry) || !isNonemptyString(entry.id) || !isNonemptyString(entry.path)
+      || !isNonemptyString(entry.name) || repos.has(entry.id)) return undefined;
+    repos.set(entry.id, { id: entry.id, path: entry.path, name: entry.name });
+  }
+  return repos;
+}
+
+/** `locate` refuses a path that is not a repository and may answer with the checkout that holds it. */
+export function createRegistry(
+  dataDir: string, locate: (path: string) => Promise<string | void>, onCorrupt?: (kept: string) => void,
+): RepositoryRegistry {
+  const file = join(dataDir, 'registry.json');
+  let repos = new Map<string, RepoInfo>();
   let saved: string | undefined;
   try {
     saved = readFileSync(file, 'utf8');
@@ -14,36 +42,40 @@ export function createRegistry(dataDir: string, assertRepo: (path: string) => Pr
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
   if (saved !== undefined) {
-    const entries: unknown = JSON.parse(saved);
-    if (!Array.isArray(entries)) throw new Error('Saved repository registry has an invalid format.');
-    for (const entry of entries as unknown[]) {
-      if (!isRecord(entry) || !isNonemptyString(entry.id) || !isNonemptyString(entry.path)
-        || !isNonemptyString(entry.name) || repos.has(entry.id)) {
-        throw new Error('Saved repository registry has an invalid entry.');
-      }
-      repos.set(entry.id, { id: entry.id, path: entry.path, name: entry.name });
+    const decoded = decodeRegistry(saved);
+    if (decoded) repos = decoded;
+    else setAside(file, onCorrupt);
+  }
+
+  function save(entries: RepoInfo[]) {
+    const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(tmp, JSON.stringify(entries, null, 2), { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, file);
+    } finally {
+      rmSync(tmp, { force: true });
     }
   }
 
   return {
-    list: () => [...repos.values()],
+    // A repository moved or deleted since it was added is listed as missing, so it can be removed.
+    list: () => [...repos.values()].map(repo => (existsSync(repo.path) ? repo : { ...repo, missing: true })),
     get: (id: string) => repos.get(id),
     async register(path: string) {
-      const fullPath = resolve(path);
-      await assertRepo(fullPath);
+      const requested = resolve(path);
+      const fullPath = (await locate(requested)) ?? requested;
       const id = createHash('sha1').update(fullPath).digest('hex').slice(0, 10);
       if (repos.has(id)) return id;
       const repo = { id, path: fullPath, name: basename(fullPath) || fullPath };
-      const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-      mkdirSync(dataDir, { recursive: true });
-      try {
-        writeFileSync(tmp, JSON.stringify([...repos.values(), repo], null, 2), { flag: 'wx' });
-        renameSync(tmp, file);
-      } finally {
-        rmSync(tmp, { force: true });
-      }
+      save([...repos.values(), repo]);
       repos.set(id, repo);
       return id;
+    },
+    remove(id: string) {
+      if (!repos.has(id)) return false;
+      save([...repos.values()].filter(repo => repo.id !== id));
+      return repos.delete(id);
     },
   };
 }

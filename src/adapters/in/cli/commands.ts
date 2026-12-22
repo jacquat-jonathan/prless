@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { logFilePath, readRecentLogs } from '../../out/filesystem/logger';
+import { isRunning, readServerInfo, serverInfoFile, type ServerInfo } from '../../out/local/server-info';
+import { isStaleLock, startLockFile } from '../../out/local/start-lock';
 
 export type DoctorCheck = { label: string; ok: boolean; detail: string };
 
@@ -12,24 +14,26 @@ export type DoctorDeps = {
   dataDir: string;
   homeDir?: string;
   fix?: boolean;
-  checkServer?: (port: number) => Promise<boolean>;
+  checkServer?: CheckServer;
 };
 
 const defaultGitVersion = () => execFileSync('git', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function defaultCheckServer(port: number): Promise<boolean> {
-  try {
-    return (await fetch(`http://127.0.0.1:${port}/api/repos`, { signal: AbortSignal.timeout(1000) })).ok;
-  } catch {
-    return false;
-  }
+type CheckServer = (info: ServerInfo) => Promise<boolean>;
+
+/** chokidar 6 needs it; keep in step with "engines" in package.json and bin/prless. */
+const MIN_NODE = [22, 22];
+
+function supportedNode(version: string): boolean {
+  const [major, minor] = version.split('.').map(Number);
+  return major > MIN_NODE[0] || (major === MIN_NODE[0] && minor >= MIN_NODE[1]);
 }
 
 export async function runDoctor(deps: DoctorDeps, log: (line: string) => void = console.log): Promise<number> {
   const checks: DoctorCheck[] = [];
   const nodeVer = deps.nodeVersion ?? process.versions.node;
-  const major = Number(nodeVer.split('.')[0]);
-  checks.push({ label: 'Node.js', ok: major >= 20, detail: `v${nodeVer}${major >= 20 ? '' : ' (requires >=20)'}` });
+  const nodeOk = supportedNode(nodeVer);
+  checks.push({ label: 'Node.js', ok: nodeOk, detail: `v${nodeVer}${nodeOk ? '' : ` (requires >=${MIN_NODE.join('.')})`}` });
 
   try {
     const gitVer = (deps.gitVersion ?? defaultGitVersion)();
@@ -46,27 +50,22 @@ export async function runDoctor(deps: DoctorDeps, log: (line: string) => void = 
     checks.push({ label: 'Data dir', ok: false, detail: `${deps.dataDir} is not writable` });
   }
 
-  const infoFile = join(deps.dataDir, 'server.json');
-  if (existsSync(infoFile)) {
-    try {
-      const info = JSON.parse(readFileSync(infoFile, 'utf8')) as { port: number; pid: number };
-      const up = await (deps.checkServer ?? defaultCheckServer)(info.port);
-      if (!up && deps.fix) {
-        rmSync(infoFile, { force: true });
-        checks.push({ label: 'Server', ok: true, detail: `removed stale server.json (port ${info.port})` });
-      } else {
-        checks.push({ label: 'Server', ok: up, detail: up ? `running on 127.0.0.1:${info.port} (pid ${info.pid})` : `stale server.json (port ${info.port} unreachable) — run: prless doctor --fix` });
-      }
-    } catch {
-      if (deps.fix) {
-        rmSync(infoFile, { force: true });
-        checks.push({ label: 'Server', ok: true, detail: 'removed corrupt server.json' });
-      } else {
-        checks.push({ label: 'Server', ok: false, detail: 'corrupt server.json — run: prless doctor --fix' });
-      }
-    }
-  } else {
+  const info = readServerInfo(deps.dataDir);
+  if (!info) {
     checks.push({ label: 'Server', ok: true, detail: 'not running (starts on demand)' });
+  } else if (info !== 'corrupt' && await (deps.checkServer ?? isRunning)(info)) {
+    checks.push({ label: 'Server', ok: true, detail: `running on 127.0.0.1:${info.port} (pid ${info.pid})` });
+  } else {
+    const what = info === 'corrupt' ? 'corrupt server.json' : `stale server.json (port ${info.port}${deps.fix ? '' : ' unreachable'})`;
+    if (deps.fix) rmSync(serverInfoFile(deps.dataDir), { force: true });
+    checks.push({ label: 'Server', ok: !!deps.fix, detail: deps.fix ? `removed ${what}` : `${what} — run: prless doctor --fix` });
+  }
+
+  // Agents clear a lock left behind on their next start; doctor only says so, or does it now.
+  const lock = startLockFile(deps.dataDir);
+  if (await isStaleLock(lock)) {
+    if (deps.fix) rmSync(lock, { force: true });
+    checks.push({ label: 'Start lock', ok: !!deps.fix, detail: deps.fix ? 'removed a lock left by an interrupted start' : 'left by an interrupted start — run: prless doctor --fix' });
   }
 
   const home = deps.homeDir ?? homedir();
@@ -114,46 +113,50 @@ export function runSetup(
 
 export async function runStatus(
   dataDir: string,
-  checkServer: (port: number) => Promise<boolean> = defaultCheckServer,
+  checkServer: CheckServer = isRunning,
   log: (line: string) => void = console.log,
 ): Promise<number> {
-  const infoFile = join(dataDir, 'server.json');
-  if (!existsSync(infoFile)) {
+  const info = readServerInfo(dataDir);
+  if (!info) {
     log('prless server is not running.');
     return 0;
   }
-  try {
-    const info = JSON.parse(readFileSync(infoFile, 'utf8')) as { port: number; pid: number };
-    const up = await checkServer(info.port);
-    log(up ? `prless server running on http://127.0.0.1:${info.port} (pid ${info.pid})` : `prless server is not reachable (stale server.json on port ${info.port}).`);
-    return up ? 0 : 1;
-  } catch {
+  if (info === 'corrupt') {
     log('prless server status unknown (corrupt server.json).');
     return 1;
   }
+  const up = await checkServer(info);
+  log(up ? `prless server running on http://127.0.0.1:${info.port} (pid ${info.pid})` : `prless server is not reachable (stale server.json on port ${info.port}).`);
+  return up ? 0 : 1;
 }
 
-export function runStop(
+/** Stops the server that says it is the recorded process. A recorded process ID alone proves nothing: after a crash
+ *  the system may have given it to another program, which must not be killed. */
+export async function runStop(
   dataDir: string,
-  killPid: (pid: number, signal: NodeJS.Signals) => void = (pid, sig) => process.kill(pid, sig),
-  log: (line: string) => void = console.log,
-): number {
-  const infoFile = join(dataDir, 'server.json');
-  if (!existsSync(infoFile)) {
+  { killPid = (pid, signal) => { process.kill(pid, signal); }, checkServer = isRunning, log = console.log }: {
+    killPid?: (pid: number, signal: NodeJS.Signals) => void; checkServer?: CheckServer; log?: (line: string) => void;
+  } = {},
+): Promise<number> {
+  const info = readServerInfo(dataDir);
+  if (!info) {
     log('prless server is not running.');
     return 0;
   }
-  try {
-    const info = JSON.parse(readFileSync(infoFile, 'utf8')) as { pid: number };
-    killPid(info.pid, 'SIGTERM');
-    rmSync(infoFile, { force: true });
+  if (info !== 'corrupt' && await checkServer(info)) {
+    try {
+      killPid(info.pid, 'SIGTERM');
+    } catch (error) {
+      log(`Could not stop the prless server (pid ${info.pid}): ${(error as Error).message}`);
+      return 1;
+    }
+    rmSync(serverInfoFile(dataDir), { force: true });
     log(`Stopped prless server (pid ${info.pid}).`);
     return 0;
-  } catch {
-    rmSync(infoFile, { force: true });
-    log('Cleaned up stale server.json.');
-    return 0;
   }
+  rmSync(serverInfoFile(dataDir), { force: true });
+  log('No prless server is running there. Cleaned up stale server.json.');
+  return 0;
 }
 
 export function runLogs(dataDir: string, count = 50, log: (line: string) => void = console.log): number {

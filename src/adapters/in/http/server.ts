@@ -157,6 +157,12 @@ export function createHttpServer({ webDir, reviews, registry, subscriptions, age
       }
     }
 
+    const listed = /^\/api\/repos\/([^/]+)$/.exec(pathname);
+    if (listed && method === 'DELETE') {
+      if (!registry.remove(listed[1])) throw new HttpError(404, `Unknown repo "${listed[1]}"`, 'not_found');
+      return send(res, 200, { ok: true });
+    }
+
     const m = /^\/api\/repos\/([^/]+)\/(.+)$/.exec(pathname);
     if (!m) throw new HttpError(404, 'Not found', 'not_found');
     const repo = registry.get(m[1]);

@@ -7,21 +7,62 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
-    name: Publish prless
+  version:
+    name: Check the version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: The tag, package.json and the changelog name the same version
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > /dev/null
+
+  validate:
+    needs: version
+    uses: ./.github/workflows/validate.yml
+
+  publish:
+    name: Publish prless
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing: no token is stored; see CONTRIBUTING.md
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .node-version
+          node-version: '24' # trusted publishing needs npm 11.5.1 or later
           registry-url: 'https://registry.npmjs.org'
-          cache: npm
       - run: npm ci
-      - run: npm run typecheck && npm run lint && npm run build && npm test
-      - run: npm publish --provenance --access public
+      - run: npm run build
+      - name: Publish, unless this version was published by hand
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$(npm view "prless@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "prless@$VERSION is already on npm."
+          else
+            npm publish --access public
+          fi
+
+  release:
+    name: Create the GitHub release
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Release with the changelog's notes
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

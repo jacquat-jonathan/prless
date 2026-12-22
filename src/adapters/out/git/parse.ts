@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FileDiff, Hunk, Line } from '../../../domain/types';
+import { unquotePath } from './quote';
 
 const LOCKFILE = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Podfile\.lock|Package\.resolved|gradle\.lockfile|Cargo\.lock|Gemfile\.lock)$|\.lock$/;
 const MAX_LINES = 1500;
@@ -7,6 +8,9 @@ const MAX_LINES = 1500;
 function pathsFromHeader(header: string): string {
   // "diff --git a/P b/P" -- for non-renames both sides are the same string
   const rest = header.slice('diff --git '.length);
+  // Git quotes each side that needs it on its own: "a/x\ty" "b/x\ty", or a/old "b/ne\tw" for a rename.
+  const quoted = /("(?:[^"\\]|\\.)*")$/.exec(rest);
+  if (quoted) return unquotePath(quoted[1]).slice(2);
   const len = (rest.length - 4) / 2;
   if (Number.isInteger(len) && len > 0) return rest.slice(2, 2 + len);
   const m = /^a\/(.+) b\/(.+)$/.exec(rest);
@@ -33,8 +37,8 @@ function parseSection(text: string): FileDiff {
       else if (l.startsWith('deleted file mode')) status = 'deleted';
       else if (l.startsWith('rename from ')) {
         status = 'renamed';
-        oldPath = l.slice('rename from '.length);
-      } else if (l.startsWith('rename to ')) path = l.slice('rename to '.length);
+        oldPath = unquotePath(l.slice('rename from '.length));
+      } else if (l.startsWith('rename to ')) path = unquotePath(l.slice('rename to '.length));
       else if (l.startsWith('Binary files ') || l.startsWith('GIT binary patch')) status = 'binary';
     }
     const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);

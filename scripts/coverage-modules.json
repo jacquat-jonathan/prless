@@ -26,9 +26,14 @@
     "src/adapters/in/preact/components/UnifiedFile.tsx",
     "src/adapters/in/preact/wordDiff.ts",
     "src/adapters/in/preact/hiddenLines.ts",
-    "src/adapters/in/preact/components/HiddenLines.tsx"
+    "src/adapters/in/preact/components/HiddenLines.tsx",
+    "src/adapters/out/git/quote.ts",
+    "src/adapters/out/git/untracked.ts"
   ],
-  "application": ["src/application/review.ts", "src/application/review-errors.ts"],
+  "application": [
+    "src/application/review.ts",
+    "src/application/review-errors.ts"
+  ],
   "persistence": [
     "src/domain/viewed.ts",
     "src/adapters/out/filesystem/registry.ts",
@@ -45,7 +50,9 @@
     "src/bootstrap/cli.ts",
     "src/adapters/in/http/subscriptions.ts",
     "src/adapters/out/filesystem/watch.ts",
-    "src/adapters/out/filesystem/logger.ts"
+    "src/adapters/out/filesystem/logger.ts",
+    "src/adapters/out/local/server-info.ts",
+    "src/adapters/out/local/start-lock.ts"
   ],
   "session": [
     "src/adapters/in/preact/App.tsx",
@@ -98,6 +105,15 @@
     "src/adapters/in/preact/components/ShortcutsDialog.tsx",
     "src/adapters/in/preact/components/CommandPalette.tsx"
   ],
-  "httpContract": ["src/contracts/review-value.ts", "src/contracts/http/review-response.ts"],
-  "sharedTypes": ["src/domain/types.ts", "src/contracts/http/review-contract.ts", "src/application/review-client.ts", "src/application/review-model.ts", "src/application/review-launch.ts"]
+  "httpContract": [
+    "src/contracts/review-value.ts",
+    "src/contracts/http/review-response.ts"
+  ],
+  "sharedTypes": [
+    "src/domain/types.ts",
+    "src/contracts/http/review-contract.ts",
+    "src/application/review-client.ts",
+    "src/application/review-model.ts",
+    "src/application/review-launch.ts"
+  ]
 }

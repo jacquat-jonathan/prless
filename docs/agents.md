@@ -105,7 +105,7 @@ The agent can end a review too, with `close_review` or `prless --agent close`, f
 
 ### Opening the browser
 
-`start_review`, `open_review`, `prless --agent join` and `prless --agent open` open the review in your browser (`open` on macOS, `xdg-open` elsewhere). They skip it, report the reason and still return or print the URL when:
+`start_review`, `open_review`, `prless --agent join` and `prless --agent open` open the review in your browser (`open` on macOS, `rundll32` on Windows, `xdg-open` elsewhere). They skip it, report the reason and still return or print the URL when:
 
 | Reason | When |
 |---|---|
@@ -113,7 +113,6 @@ The agent can end a review too, with `close_review` or `prless --agent close`, f
 | `ci` | `CI` is set |
 | `ssh` | `SSH_CONNECTION` or `SSH_TTY` is set. The URL points at `127.0.0.1` on the remote machine: forward the port (for example `ssh -L <port>:127.0.0.1:<port>`) to open it locally. |
 | `no-display` | Linux without `DISPLAY` or `WAYLAND_DISPLAY` |
-| `unsupported-platform` | Windows: open the printed URL yourself |
 | `reviewer-connected` | A reused review whose tab is already connected (`url` is `null`) |
 
 A failed opener (not installed, non-zero exit) gives `{ status: "failed", reason }`. `PRLESS_NO_OPEN=1` also stops the classic `prless` command from opening a browser.

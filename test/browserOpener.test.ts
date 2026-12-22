@@ -31,7 +31,6 @@ it.each([
   { reason: 'ci', platform: 'darwin', env: { CI: 'true', SSH_TTY: '/dev/ttys001' } },
   { reason: 'ssh', platform: 'darwin', env: { SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 22' } },
   { reason: 'ssh', platform: 'linux', env: { SSH_TTY: '/dev/pts/0', DISPLAY: ':0' } },
-  { reason: 'unsupported-platform', platform: 'win32', env: {} },
   { reason: 'no-display', platform: 'linux', env: {} },
   { reason: 'no-display', platform: 'linux', env: { DISPLAY: '', WAYLAND_DISPLAY: '' } },
 ] as const)('skips opening with reason $reason', async ({ reason, platform, env }) => {
@@ -52,6 +51,14 @@ it.each([
   const open = createBrowserOpener({ platform, env, spawn });
   const result = open(url);
   expect(spawn).toHaveBeenCalledExactlyOnceWith(command, [url], expect.objectContaining({ stdio: 'ignore', env }));
+  children[0].emit('exit', 0, null);
+  expect(await result).toEqual({ status: 'opened' });
+});
+
+it('opens on Windows without a shell, which would split the URL at "&"', async () => {
+  const { spawn, children } = fakeSpawn();
+  const result = createBrowserOpener({ platform: 'win32', env: {}, spawn })(url);
+  expect(spawn).toHaveBeenCalledExactlyOnceWith('rundll32', ['url.dll,FileProtocolHandler', url], expect.anything());
   children[0].emit('exit', 0, null);
   expect(await result).toEqual({ status: 'opened' });
 });

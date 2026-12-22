@@ -2,13 +2,19 @@ import { spawn as spawnProcess, type ChildProcess, type SpawnOptions } from 'nod
 
 export type BrowserOpen =
   | { status: 'opened' }
-  | { status: 'skipped'; reason: 'disabled' | 'ssh' | 'no-display' | 'ci' | 'unsupported-platform' }
+  | { status: 'skipped'; reason: 'disabled' | 'ssh' | 'no-display' | 'ci' }
   | { status: 'failed'; reason: string };
 
 export type OpenBrowser = (url: string) => Promise<BrowserOpen>;
 
 type Spawn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
 type SkipReason = Extract<BrowserOpen, { status: 'skipped' }>['reason'];
+
+/** The command that opens a URL, by platform; `start` on Windows is a shell command, and a shell would split the URL at `&`. */
+const OPENERS: Partial<Record<NodeJS.Platform, string[]>> = {
+  darwin: ['open'],
+  win32: ['rundll32', 'url.dll,FileProtocolHandler'],
+};
 
 /** How long the opener may run before it counts as opened: `xdg-open` can stay with the browser it started. */
 const OPENER_GRACE_MS = 3_000;
@@ -21,7 +27,6 @@ function skipReason(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): SkipReas
   if (isSet(env.PRLESS_NO_OPEN)) return 'disabled';
   if (isSet(env.CI)) return 'ci';
   if (env.SSH_CONNECTION || env.SSH_TTY) return 'ssh';
-  if (platform === 'win32') return 'unsupported-platform';
   if (platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) return 'no-display';
 }
 
@@ -42,11 +47,11 @@ export function createBrowserOpener(deps: {
   return async url => {
     const reason = skipReason(platform, env);
     if (reason) return { status: 'skipped', reason };
-    const command = platform === 'darwin' ? 'open' : 'xdg-open';
+    const [command, ...leading] = OPENERS[platform] ?? ['xdg-open'];
     return new Promise<BrowserOpen>(resolve => {
       let child: ChildProcess;
       try {
-        child = spawn(command, [url], { stdio: 'ignore', detached: true, env });
+        child = spawn(command, [...leading, url], { stdio: 'ignore', detached: true, env });
       } catch (error) {
         resolve({ status: 'failed', reason: (error as Error).message });
         return;

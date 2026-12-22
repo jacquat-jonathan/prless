@@ -124,4 +124,12 @@ Binary files a/dir x/h w.txt and b/dir x/h w.txt differ
   it('returns an empty list for empty input', () => {
     expect(parseDiff('')).toEqual([]);
   });
+
+  it('reads the paths git quotes, on either side', () => {
+    const files = parseDiff([
+      'diff --git "a/we\\"ird\\t\\303\\251.txt" "b/we\\"ird\\t\\303\\251.txt"', 'new file mode 100644', '',
+      'diff --git a/plain.txt "b/ta\\tb.txt"', 'similarity index 100%', 'rename from plain.txt', 'rename to "ta\\tb.txt"', '',
+    ].join('\n'));
+    expect(files.map(({ path, oldPath }) => [path, oldPath])).toEqual([['we"ird\té.txt', undefined], ['ta\tb.txt', 'plain.txt']]);
+  });
 });

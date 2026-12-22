@@ -4,6 +4,7 @@ import { AgentReviewError, isReplyOutcome } from '../../../domain/agent-review';
 import type { CommentStatusAction } from '../../../domain/comment';
 import type { AgentReplyInput } from '../../../contracts/http/agent-contract';
 import { resolve } from 'node:path';
+import { PROTOCOL } from '../../out/local/server-info';
 import { decodeCommentInput, isRecord } from '../../../contracts/review-value';
 import { decodeTarget, isAgentId } from '../../../contracts/http/agent-value';
 import type { CompareTarget, Verdict } from '../../../domain/types';
@@ -78,7 +79,7 @@ export function createAgentRoutes({ reviews, registerRepo, checkoutRoot, readBod
       const { method } = request;
       const path = url.pathname;
       response.setHeader('cache-control', 'no-store');
-      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: 3, pid: process.pid });
+      if (method === 'GET' && path === '/api/agent/health') return send(response, 200, { protocol: PROTOCOL, pid: process.pid });
       if (method === 'POST' && path === '/api/agent/reviews') {
         const { path: supplied, target: requested } = object(await readBody(request));
         const repoPath = await checkoutRoot(resolve(requiredString(supplied, 'Repository path')));
