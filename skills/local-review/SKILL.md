@@ -59,6 +59,7 @@ Call `close_review({ reviewId, note })` (or `prless --agent close <reviewId> --n
 
 ### What to compare, and when to commit
 - Reviewing work on a branch: pass the base, `start_review({ path, base: "main" })` or `prless --agent join <repo-path> --base main`. Without a base the review compares uncommitted changes.
+- Reviewing one layer of a stack: pass the layer's parent branch as the base and the layer as the head, `start_review({ path, base: "<parent-branch>", head: "<layer-branch>" })` or `prless --agent join <repo-path> --base <parent-branch> --head <layer-branch>`. The head needs a base, and only committed work shows.
 - If joining reports that the open review compares something else, tell the user; they can switch it in the page, or you can start another review with `new: true` (`--new`).
 - In an uncommitted review, do not commit your fixes. In a branch review, commit them on the branch under review. If the target has a `head` (a stack layer), commit on that branch: working-tree edits do not show.
 - If a submit returns a `warning`, tell the user what it says.
