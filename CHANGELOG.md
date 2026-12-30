@@ -33,7 +33,10 @@ All notable changes to `prless` will be documented in this file.
 ### Changed
 - A second wait on the same review takes over; the earlier one returns `superseded`.
 - A reviewer tab without a valid token says how to get a fresh link.
-- Closing a review from the page asks for a verdict.
+- Closing a review from the page asks for a verdict, picked in the top bar's close menu.
+- The top bar shows the agent's state as a dot, uses icons for sending and closing, and says which branch is compared against which.
+- Code is 12px by default, from 10 to 15px; a larger size saved earlier becomes 15px.
+- Even spacing in the top bar, the sidebar and around the files.
 - Batches and answers also record a snapshot of the reviewed code under the data directory (`agent-snapshots/`), written without touching the repository; rounds recorded earlier cannot be shown.
 - Stored agent reviews upgrade to format version 3 when they are next saved, and the agent server speaks protocol 4. Run `prless stop` after upgrading so the old agent server is replaced.
 - Node 22.22 or later is required.

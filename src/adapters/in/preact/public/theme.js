@@ -4,5 +4,5 @@ try {
   if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = t;
   var s = JSON.parse(localStorage.getItem('reviewer.settings') || '{}');
-  if (typeof s.fontSize === 'number') document.documentElement.style.setProperty('--code-size', s.fontSize + 'px');
+  if (typeof s.fontSize === 'number') document.documentElement.style.setProperty('--code-size', Math.min(s.fontSize, 15) + 'px');
 } catch {}

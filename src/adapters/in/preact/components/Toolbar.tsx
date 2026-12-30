@@ -149,7 +149,7 @@ export function RepoPicker(props: {
             footerAction={{ label: props.onRemoveRepo ? '+ Add or remove repositories…' : '+ Add repository…', onClick: () => setAdding(true) }}
           />
         )}
-        {props.branch && <span class="branch" title="Current branch">{props.branch}</span>}
+        {props.branch && <span class="branch" title="Current branch"><Icon name="branch" size={14} /><span class="branch-name">{props.branch}</span></span>}
       </span>
       {adding && <AddRepoDialog onAdd={props.onAddRepo} onPick={props.onPickRepo} onClose={() => setAdding(false)}
         {...(props.onRemoveRepo ? { registered: { repos, onRemove: props.onRemoveRepo } } : {})} />}
@@ -173,6 +173,7 @@ export function CompareBar(props: {
 }) {
   const { query, branches, recentBases = [], disabled = false } = props;
   const locked = disabled ? props.lockedReason : undefined;
+  const compared = query.head ?? props.branch;
   const layerOfWorkingTree = query.mode === 'uncommitted' ? query.head : undefined;
 
   const baseGroups: DropdownGroup[] = useMemo(() => {
@@ -222,9 +223,15 @@ export function CompareBar(props: {
       {query.mode === 'branch' && (
         <span
           class="base-picker"
-          title={props.branch && query.base ? `Comparing ${query.head ?? props.branch} against ${query.base}` : 'Base branch to compare against'}
+          title={compared && query.base ? `Comparing ${compared} against ${query.base}` : 'Base branch to compare against'}
         >
-          <span class="compare-label">base:</span>
+          {compared && (
+            <>
+              <span class="compare-label">Comparing</span>
+              <span class="compare-head">{compared}</span>
+            </>
+          )}
+          <span class="compare-label">{compared ? 'against' : 'Against'}</span>
           <Dropdown
             label="Base"
             value={query.base ?? ''}

@@ -114,9 +114,9 @@ A submission can report what the agent ran, as `checks`: `[{ name, status, detai
 
 ### Closing a review
 
-You close a review from the page with **Close review**, which asks for a verdict and an optional note to the agent (at most 4000 characters):
+You close a review from the page with the **Close review** menu in the top bar: pick a verdict, then confirm it with an optional note to the agent (at most 4000 characters):
 
-| Verdict | In the dialog | What the agent should do |
+| Verdict | In the menu | What the agent should do |
 |---|---|---|
 | `approved` | Approve | Report to the user and stop; do not commit unless the user asks. |
 | `approved-commit` | Approve and ask the agent to commit | Commit the reviewed changes, then stop. |

@@ -25,18 +25,22 @@ function harness() {
   render(<App session={createSession(client, { agent: api, preferred: 'repo' })} />);
   return { client, agent };
 }
-/** Opens the close dialog from the toolbar, picks a verdict and confirms. */
+/** Picks a verdict in the top bar's close menu and confirms. */
 async function closeWith(verdict: string, note?: string) {
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Close review' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
-  fireEvent.click(await screen.findByLabelText(verdict));
+  expect(screen.getAllByRole('menuitem')).toHaveLength(3);
+  fireEvent.click(screen.getByText(verdict));
   if (note !== undefined) fireEvent.input(screen.getByLabelText('Note to the agent (optional)'), { target: { value: note } });
-  const dialog = screen.getByRole('dialog', { name: 'Close review' });
+  const dialog = screen.getByRole('dialog', { name: verdict });
   fireEvent.click([...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Close review')!);
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 }
 it('keeps the capability in tab storage and sends only visible open comments', async () => {
   const { agent } = harness();
   await screen.findByText('Feedback');
+  const buttons = [...document.querySelectorAll('.topbar-row:first-child button')].map((button) => button.getAttribute('aria-label'));
+  expect(buttons.slice(-2)).toEqual(['Send to agent (1)', 'Close review']);
   expect(screen.queryByText('Copy as prompt (1)')).toBeNull(); expect(screen.queryByLabelText('Repo')).toBeNull();
   api.inspect.mockResolvedValue({ ...agent, activeBatchId: 'batch' });
   fireEvent.click(screen.getByRole('button', { name: 'Send to agent (1)' }));
@@ -130,7 +134,7 @@ it('reports an inspection error and keeps actions disabled until the review is k
     subscribe: vi.fn().mockReturnValue(vi.fn()), addRepo: vi.fn(), addComment: vi.fn(), editComment: vi.fn(), deleteComment: vi.fn(), changeCommentStatus: vi.fn(), setViewed: vi.fn(),
   };
   render(<App session={createSession(client, { agent: api, preferred: 'repo' })} />);
-  expect((screen.getByText('Close review') as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Close review' }) as HTMLButtonElement).disabled).toBe(true);
   await screen.findByText('Review unavailable');
   expect((screen.getByRole('button', { name: /Send to agent/ }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -176,6 +180,7 @@ it('closes through the verdict dialog, warns about unsent comments, and passes t
   const { agent } = harness();
   await screen.findByText('Feedback');
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+  fireEvent.click(screen.getByText('Approve'));
   expect(await screen.findByText('1 open comment was not sent.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -365,7 +370,7 @@ it('shows the invitation while no agent has joined, copies it, and cancels it as
   const panel = await screen.findByRole('region', { name: 'Invite an agent' });
   expect(within(panel).getByText('Waiting for an agent to join')).toBeTruthy();
   expect(panel.querySelector('pre')?.textContent).toBe(invitationMessage(invitation));
-  expect(screen.getByRole('status', { name: 'Agent not joined: waiting for an agent to join' }).textContent).toBe('Agent not joined');
+  expect(screen.getByRole('status', { name: 'Agent not joined: waiting for an agent to join' }).textContent).toBe('');
   expect((await screen.findByRole('button', { name: 'Send to agent (1)' }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(within(panel).getByRole('button', { name: 'Copy message' }));
   await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(invitationMessage(invitation)));
@@ -386,6 +391,6 @@ it('explains a lost invitation, and drops the panel once an agent joins', async 
   await screen.findByText('The invitation is shown in the tab that started this review. If it is lost, cancel and invite again from the classic review.');
   api.inspect.mockResolvedValue({ ...agent, awaitingAgent: false, agentConnected: true });
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Invite an agent' })).toBeNull(), { timeout: 4000 });
-  expect(screen.getByRole('status', { name: 'Agent connected' }).textContent).toBe('Agent connected');
+  expect(screen.getByRole('status', { name: 'Agent connected' }).textContent).toBe('');
   expect(screen.queryByRole('button', { name: 'Invite agent' })).toBeNull();
 });
