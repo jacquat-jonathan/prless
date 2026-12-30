@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import type { Verdict } from '../../../../domain/types';
 import type { RepoInfo } from '../../../../application/review-model';
 import type { Session } from '../../../../application/session';
 import { reviewState } from '../../../../application/workspace';
@@ -7,7 +8,7 @@ import { paletteItems, type Command } from '../commands';
 import type { Hub } from '../hub';
 import { promptOptions, type Settings } from '../settings';
 import { folderName, type reviewViewModel } from '../view-model';
-import { CloseReviewDialog } from './CloseReviewDialog';
+import { CLOSE_CHOICES, CloseReviewDialog } from './CloseReviewDialog';
 import { CommandPalette } from './CommandPalette';
 import { CommitDialog, type CommitRange } from './CommitBar';
 import { HistoryDialog } from './HistoryDialog';
@@ -17,7 +18,7 @@ import { SendBatchDialog } from './SendBatchDialog';
 import { SettingsDialog, type AgentNotesSetting, type NotificationsSetting } from './SettingsDialog';
 import { ShortcutsDialog } from './ShortcutsDialog';
 
-export type DialogName = 'prompt' | 'send-batch' | 'close-review' | 'invite' | 'settings' | 'shortcuts' | 'palette' | 'commits' | 'history';
+export type DialogName = 'prompt' | 'send-batch' | `close-${Verdict}` | 'invite' | 'settings' | 'shortcuts' | 'palette' | 'commits' | 'history';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -48,6 +49,7 @@ export function Dialogs(props: {
 }) {
   const { dialog, setDialog, session, vm, hub, settings, commands } = props;
   const { repoId, query, data, open, agent, agentMode, agentBusy, reviewId } = vm;
+  const closing = CLOSE_CHOICES.find((choice) => dialog === `close-${choice.verdict}`)?.verdict;
   const agentNotes = useAgentNotes(hub, dialog === 'settings', session.reportError);
   const copyPrompt = () => session.copyPrompt((text) => navigator.clipboard.writeText(text), promptOptions(settings));
   const preview = dialog === 'prompt' ? session.promptPreview(promptOptions(settings)) : null;
@@ -74,13 +76,14 @@ export function Dialogs(props: {
           onClose={() => setDialog((d) => (d === 'invite' ? null : d))}
         />
       )}
-      {dialog === 'close-review' && (
+      {closing && (
         <CloseReviewDialog
+          verdict={closing}
           activeBatch={!!agent?.activeBatchId}
           openComments={open.length}
           busy={agentBusy}
           onCloseReview={(verdict, note) => session.closeAgentReview(verdict, note)}
-          onClose={() => setDialog((d) => (d === 'close-review' ? null : d))}
+          onClose={() => setDialog((d) => (d === `close-${closing}` ? null : d))}
         />
       )}
       {dialog === 'palette' && (

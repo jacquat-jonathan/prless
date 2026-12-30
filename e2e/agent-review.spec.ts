@@ -43,8 +43,8 @@ test('reviewer and CLI exchange two rounds and close the review', async ({ page,
     await other.getByRole('button', { name: 'Refresh' }).click();
     await expect(other.getByText('Please clarify', { exact: true })).toHaveCount(0);
     await other.getByRole('button', { name: 'Close review' }).click();
-    await other.getByRole('dialog', { name: 'Close review' }).getByLabel('Close without approving').check();
-    await other.getByRole('dialog', { name: 'Close review' }).getByRole('button', { name: 'Close review' }).click();
+    await other.getByRole('menuitem', { name: 'Close without approving' }).click();
+    await other.getByRole('dialog', { name: 'Close without approving' }).getByRole('button', { name: 'Close review' }).click();
     await expect(other.getByRole('status', { name: 'Agent review · closed without approval' })).toBeVisible();
     await other.close();
     await page.getByRole('button', { name: 'Send to agent (1)' }).click();
@@ -80,9 +80,8 @@ test('reviewer and CLI exchange two rounds and close the review', async ({ page,
     await run('submit', reviewId, '--batch', second.batchId, '--replies', replies);
     await expect(page.getByText('Done', { exact: true })).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Close review' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Close review' });
-    await expect(dialog.getByRole('button', { name: 'Close review' })).toBeDisabled();
-    await dialog.getByLabel('Close without approving').check();
+    await page.getByRole('menuitem', { name: 'Close without approving' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Close without approving' });
     await dialog.getByRole('button', { name: 'Close review' }).click();
     await expect(page.getByRole('status', { name: 'Agent review · closed without approval' })).toBeVisible();
     await expect(page.getByRole('note')).toHaveText('You closed this review without approving.');
@@ -213,8 +212,8 @@ test('agent reviews a branch, commits a fix, and the reviewer approves with a co
     // The reviewer approves and asks the agent to commit; the waiting agent gets the verdict and the note.
     const waiting = run('wait', reviewId);
     await page.getByRole('button', { name: 'Close review' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Close review' });
-    await dialog.getByLabel('Approve and ask the agent to commit').check();
+    await page.getByRole('menuitem', { name: 'Approve and ask the agent to commit' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Approve and ask the agent to commit' });
     await dialog.getByLabel('Note to the agent (optional)').fill('Squash before pushing');
     await dialog.getByRole('button', { name: 'Close review' }).click();
     await expect(page.getByRole('status', { name: 'Agent review · approved, commit requested' })).toBeVisible();
@@ -388,8 +387,8 @@ test('reviewer invites an agent into a classic review and carries its comments',
     await run('submit', reviewId, '--batch', batch.batchId, '--replies', replies);
     await expect(page.getByText('Renamed it', { exact: true })).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Close review' }).click();
-    const close = page.getByRole('dialog', { name: 'Close review' });
-    await close.getByLabel('Approve', { exact: true }).check();
+    await page.getByRole('menuitem', { name: /^Approve The work is done/ }).click();
+    const close = page.getByRole('dialog', { name: 'Approve', exact: true });
     await close.getByRole('button', { name: 'Close review' }).click();
     await expect(page.getByRole('status', { name: 'Agent review · approved' })).toBeVisible();
 

@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import type { Verdict } from '../../../../domain/types';
 import type { Query, RepoInfo } from '../../../../application/review-model';
 import { SINCE_VIEW, type Session } from '../../../../application/session';
 import type { Hub } from '../hub';
@@ -6,12 +7,16 @@ import type { NotificationState } from '../notifier';
 import type { Settings } from '../settings';
 import type { reviewViewModel } from '../view-model';
 import { AgentStatus } from './AgentStatus';
+import { CLOSE_CHOICES } from './CloseReviewDialog';
 import { CommitBar, type CommitRange } from './CommitBar';
 import type { DialogName } from './Dialogs';
+import { Dropdown } from './Dropdown';
 import { Icon } from './Icon';
 import { lookedAtLabel } from './RoundBody';
 import { RoundPicker } from './RoundPicker';
 import { CompareBar, RepoPicker } from './Toolbar';
+
+const CLOSE_MENU = [{ options: CLOSE_CHOICES.map(({ verdict, label, hint }) => ({ value: verdict, label, hint })) }];
 
 /** Marks the changes as looked at, and shows what came after the last mark. */
 function LookedAt({ at, onMark, onShow }: { at: string | null; onMark: () => Promise<boolean>; onShow: () => void }) {
@@ -97,17 +102,25 @@ export function TopBar(props: {
         </button>
         {agentMode ? (
           <>
-            <button disabled={!agent || agent.closed || agentBusy} onClick={() => openDialog('close-review')}>Close review</button>
+            {agent?.activeBatchId && settings.notifyOnAnswer && permission === 'default' && (
+              <button class="quiet notify-me" title="Get a desktop notification when the agent answers" onClick={askPermission}>Notify me</button>
+            )}
             <button class={`primary with-count${agent?.activeBatchId ? ' agent-waiting' : ''}`} title="Send to agent (s)" aria-label={`Send to agent (${open.length})`} disabled={!agent || agent.closed || !!agent.activeBatchId || agentBusy || open.length === 0} onClick={onSend}>
               {agent?.activeBatchId ? (
                 <><span class="spinner" aria-hidden="true" /> Waiting for agent…</>
               ) : (
-                <>Send to agent <span class="count">{open.length}</span></>
+                <><Icon name="send" /><span class="count">{open.length}</span></>
               )}
             </button>
-            {agent?.activeBatchId && settings.notifyOnAnswer && permission === 'default' && (
-              <button class="quiet notify-me" title="Get a desktop notification when the agent answers" onClick={askPermission}>Notify me</button>
-            )}
+            <Dropdown
+              label="Close review"
+              title="Close review"
+              icon="close-review"
+              value=""
+              groups={CLOSE_MENU}
+              disabled={!agent || agent.closed || agentBusy}
+              onChange={(verdict) => openDialog(`close-${verdict as Verdict}`)}
+            />
           </>
         ) : (
           <>

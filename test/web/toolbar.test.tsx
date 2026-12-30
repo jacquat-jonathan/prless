@@ -148,3 +148,11 @@ it('locks the comparison but keeps refresh when the range cannot change', () => 
   fireEvent.click(refresh);
   expect(onRefresh).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ['the checked-out branch', { mode: 'branch' as const, base: 'main' }, 'Comparingfeatureagainstmain'],
+  ['a head other than the checked-out branch', { mode: 'branch' as const, base: 'main', head: 'layer' }, 'Comparinglayeragainstmain'],
+])('says in words what is compared: %s', (_, query, text) => {
+  const view = render(<CompareBar branch="feature" query={query} branches={null} onQuery={vi.fn()} onRefresh={vi.fn()} />);
+  expect(view.container.querySelector('.base-picker')?.textContent).toBe(text);
+});

@@ -58,13 +58,14 @@ export type Settings = {
   editorTemplate: string;
 };
 
-export const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20] as const;
+export const FONT_SIZES = [10, 11, 12, 13, 14, 15] as const;
+const FONT_SIZE_MAX = Math.max(...FONT_SIZES);
 export const TAB_SIZES = [2, 4, 8] as const;
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
   layout: 'unified',
-  fontSize: 15,
+  fontSize: 12,
   tabSize: 4,
   wrap: false,
   highlight: true,
@@ -124,7 +125,7 @@ export function loadSettings(): Settings {
   return {
     theme: oneOf(read(THEME_KEY), ['light', 'dark'] as const, 'system'),
     layout: oneOf(saved.layout ?? read(LEGACY_LAYOUT_KEY), ['unified', 'split'] as const, d.layout),
-    fontSize: oneOf(saved.fontSize, FONT_SIZES, d.fontSize as (typeof FONT_SIZES)[number]),
+    fontSize: oneOf(typeof saved.fontSize === 'number' ? Math.min(saved.fontSize, FONT_SIZE_MAX) : undefined, FONT_SIZES, d.fontSize as (typeof FONT_SIZES)[number]),
     tabSize: oneOf(saved.tabSize, TAB_SIZES, d.tabSize as (typeof TAB_SIZES)[number]),
     wrap: bool(saved.wrap, d.wrap),
     highlight: bool(saved.highlight, d.highlight),

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 
 export type DropdownOption = {
   value: string;
@@ -36,7 +36,10 @@ export function Dropdown(props: {
   disabled?: boolean;
   /** The trigger's tooltip, such as why it is disabled. */
   title?: string;
+  /** Makes it a menu of actions behind an icon instead of a choice: nothing is selected, and the label names the button. */
+  icon?: IconName;
 }) {
+  const menu = !!props.icon;
   const { label, value, placeholder = 'Select…', groups, searchable = false, searchPlaceholder = 'Search…', onChange, footerAction } = props;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -126,16 +129,16 @@ export function Dropdown(props: {
         ref={props.triggerRef}
         type="button"
         class="dropdown-trigger"
-        role="combobox"
+        role={menu ? undefined : 'combobox'}
         aria-label={label}
         aria-expanded={open}
-        aria-haspopup="listbox"
+        aria-haspopup={menu ? 'menu' : 'listbox'}
         aria-controls={open ? listId : undefined}
         disabled={props.disabled}
         title={props.title}
         onClick={() => (open ? setOpen(false) : openMenu())}
       >
-        <span class="dropdown-value">{selected?.label ?? (value || placeholder)}</span>
+        {props.icon ? <Icon name={props.icon} /> : <span class="dropdown-value">{selected?.label ?? (value || placeholder)}</span>}
         <Icon name="chevron" size={14} />
       </button>
       {open && (
@@ -156,7 +159,7 @@ export function Dropdown(props: {
               />
             </div>
           )}
-          <div id={listId} class="dropdown-list" role="listbox" aria-label={label}>
+          <div id={listId} class="dropdown-list" role={menu ? 'menu' : 'listbox'} aria-label={label}>
             {flatVisible.length === 0 ? (
               <div class="dropdown-empty">No matches</div>
             ) : (
@@ -170,8 +173,8 @@ export function Dropdown(props: {
                       <button
                         key={`${group.label ?? ''}:${opt.value}`}
                         type="button"
-                        role="option"
-                        aria-selected={isSelected}
+                        role={menu ? 'menuitem' : 'option'}
+                        aria-selected={menu ? undefined : isSelected}
                         disabled={opt.disabled}
                         title={opt.title}
                         class={`dropdown-option${isSelected ? ' selected' : ''}${isActive ? ' active' : ''}`}

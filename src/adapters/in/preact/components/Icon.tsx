@@ -13,6 +13,9 @@ const PATHS = {
   invite: 'M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8z M3 20a6 6 0 0 1 12 0 M19 8v6 M16 11h6',
   history: 'M4 12a8 8 0 1 0 2.5-5.8 M4 4v4h4 M12 8v4l3 2',
   editor: 'M14 5h5v5 M19 5l-8 8 M17 14v5H5V7h5',
+  send: 'M21 3L10 14 M21 3l-7 18l-4-7l-7-4z',
+  'close-review': 'M12 21a9 9 0 1 0 0-18a9 9 0 0 0 0 18z M8 12.5l3 3l5-6',
+  branch: 'M6 8a2 2 0 1 0 0-4a2 2 0 0 0 0 4z M6 20a2 2 0 1 0 0-4a2 2 0 0 0 0 4z M18 10a2 2 0 1 0 0-4a2 2 0 0 0 0 4z M6 8v8 M18 10c0 4-12 2-12 6',
   commit: 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z M3 12h6 M15 12h6',
 } as const;
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/preact';
-import { DEFAULT_SETTINGS, applySettings, loadSettings, resolvedTheme, saveSettings, useSettings } from '../../src/adapters/in/preact/settings';
+import { DEFAULT_SETTINGS, FONT_SIZES, applySettings, loadSettings, resolvedTheme, saveSettings, useSettings } from '../../src/adapters/in/preact/settings';
 import { SettingsDialog } from '../../src/adapters/in/preact/components/SettingsDialog';
 
 function mockSystem(dark: boolean) {
@@ -24,9 +24,15 @@ describe('loadSettings', () => {
     expect(loadSettings()).toMatchObject({ theme: 'dark', layout: 'split' });
   });
   it('keeps each valid value and replaces each invalid one with its default', () => {
-    localStorage.setItem('reviewer.settings', JSON.stringify({ layout: 'split', fontSize: 18, tabSize: 3, wrap: 'yes', highlight: false, collapseViewed: false, hideViewed: true, promptBefore: 'hi', promptAfter: 7 }));
+    localStorage.setItem('reviewer.settings', JSON.stringify({ layout: 'split', fontSize: 14, tabSize: 3, wrap: 'yes', highlight: false, collapseViewed: false, hideViewed: true, promptBefore: 'hi', promptAfter: 7 }));
     localStorage.setItem('reviewer.theme', 'purple');
-    expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, layout: 'split', fontSize: 18, highlight: false, collapseViewed: false, hideViewed: true, promptBefore: 'hi' });
+    expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, layout: 'split', fontSize: 14, highlight: false, collapseViewed: false, hideViewed: true, promptBefore: 'hi' });
+  });
+  it('defaults to 12px code, offers 10 to 15, and brings a larger size saved earlier down to the largest', () => {
+    expect(DEFAULT_SETTINGS.fontSize).toBe(12);
+    expect(FONT_SIZES).toEqual([10, 11, 12, 13, 14, 15]);
+    localStorage.setItem('reviewer.settings', JSON.stringify({ fontSize: 20 }));
+    expect(loadSettings().fontSize).toBe(15);
   });
   it('survives corrupt or non-object JSON', () => {
     localStorage.setItem('reviewer.settings', '{oops');
@@ -58,9 +64,9 @@ describe('saveSettings', () => {
 describe('applySettings', () => {
   it('puts the settings on the root element for the CSS', () => {
     const root = document.createElement('html');
-    applySettings({ ...DEFAULT_SETTINGS, theme: 'dark', wrap: true, highlight: false, fontSize: 18, tabSize: 2 }, root);
+    applySettings({ ...DEFAULT_SETTINGS, theme: 'dark', wrap: true, highlight: false, fontSize: 14, tabSize: 2 }, root);
     expect(root.dataset).toMatchObject({ theme: 'dark', wrap: 'on', highlight: 'off' });
-    expect(root.style.getPropertyValue('--code-size')).toBe('18px');
+    expect(root.style.getPropertyValue('--code-size')).toBe('14px');
     expect(root.style.getPropertyValue('--tab-size')).toBe('2');
     applySettings(DEFAULT_SETTINGS, root);
     expect(root.dataset).toMatchObject({ wrap: 'off', highlight: 'on' });
@@ -87,8 +93,8 @@ describe('settings dialog', () => {
     expect(root.dataset.theme).toBe('light');
     fireEvent.click(within(screen.getByRole('group', { name: 'Theme' })).getByText('Dark'));
     expect(root.dataset.theme).toBe('dark');
-    fireEvent.change(screen.getByLabelText('Code font size'), { target: { value: '18' } });
-    expect(root.style.getPropertyValue('--code-size')).toBe('18px');
+    fireEvent.change(screen.getByLabelText('Code font size'), { target: { value: '14' } });
+    expect(root.style.getPropertyValue('--code-size')).toBe('14px');
     fireEvent.click(within(screen.getByRole('group', { name: 'Diff layout' })).getByText('Split'));
     expect(within(screen.getByRole('group', { name: 'Diff layout' })).getByText('Split').getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByLabelText('Wrap long lines'));
@@ -98,7 +104,7 @@ describe('settings dialog', () => {
     fireEvent.input(screen.getByLabelText('Text before the prompt'), { target: { value: 'Be brief.' } });
     fireEvent.input(screen.getByLabelText('Text after the prompt'), { target: { value: 'Run tests.' } });
     fireEvent.click(screen.getByLabelText('Quote the commented code'));
-    expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, theme: 'dark', layout: 'split', fontSize: 18, tabSize: 8, wrap: true, highlight: false, collapseViewed: false, hideViewed: false, promptBefore: 'Be brief.', promptAfter: 'Run tests.', promptCode: false });
+    expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, theme: 'dark', layout: 'split', fontSize: 14, tabSize: 8, wrap: true, highlight: false, collapseViewed: false, hideViewed: false, promptBefore: 'Be brief.', promptAfter: 'Run tests.', promptCode: false });
     expect(root.dataset).toMatchObject({ wrap: 'on', highlight: 'off' });
     fireEvent.click(screen.getByText('Reset to defaults'));
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
